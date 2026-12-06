@@ -340,7 +340,7 @@
   const settingsSummary = () => {
     const s = view.settings;
     return 'Settings: ' + (s.source === 'top' ? 'top ' + s.topLimit + ' tracks (' + RANGES[s.topRange] + ')' : s.source === 'liked' ? 'liked songs' : 'recently played') + ', ' + s.perPerson + ' songs each, ' +
-      s.buffer + ' removals each, ' + (s.rounds ? 'up to ' + s.rounds + ' rounds' : 'all songs played') + ', ' + (s.timer === false ? 'no timer' : '20 s timer') + (s.hostPlays ? ', host plays' : ', host only hosts');
+      s.buffer + ' removals each, ' + (s.rounds ? s.rounds + (s.rounds === 1 ? ' round' : ' rounds') : 'all songs played') + ', ' + (s.timer === false ? 'no timer' : '20 s timer') + (s.hostPlays ? ', host plays' : ', host only hosts');
   };
 
   function lobby() {
@@ -396,7 +396,7 @@
         el('label', { htmlFor: 'f-buffer', text: 'Removals each' }), buffer,
         el('p', { class: 'muted', text: 'Everyone ends up with (songs per person - removals) songs in the game; if you do not remove enough, random ones are dropped.' }),
         el('label', { htmlFor: 'f-rounds', text: 'Rounds' }), rounds,
-        el('p', { class: 'muted', text: 'Leave blank to play every song. With fewer rounds, songs are drawn at random, so nobody can count who is left.' }),
+        el('p', { class: 'muted', text: 'Leave blank (or 0) to play every song. The fewer rounds you play, the harder it is to count who is left.' }),
         el('label', { htmlFor: 'f-notimer' }, nt, 'No timer'),
         el('p', { class: 'muted', text: 'Rounds end when everyone has guessed or you press Reveal now. Correct guesses score a flat 1000.' }),
         el('label', { htmlFor: 'f-hp' }, hp, 'I play too (host guesses)'),
