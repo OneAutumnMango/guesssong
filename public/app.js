@@ -327,7 +327,7 @@
   const settingsSummary = () => {
     const s = view.settings;
     return 'Settings: ' + (s.source === 'top' ? 'top ' + s.topLimit + ' tracks (' + RANGES[s.topRange] + ')' : s.source === 'liked' ? 'liked songs' : 'recently played') + ', ' + s.perPerson + ' songs each, ' +
-      s.buffer + ' removals each, ' + (s.timer === false ? 'no timer' : '20 s timer') + (s.hostPlays ? ', host plays' : ', host only hosts');
+      s.buffer + ' removals each, ' + (s.rounds ? 'up to ' + s.rounds + ' rounds' : 'all songs played') + ', ' + (s.timer === false ? 'no timer' : '20 s timer') + (s.hostPlays ? ', host plays' : ', host only hosts');
   };
 
   function lobby() {
@@ -358,6 +358,7 @@
       source.addEventListener('change', () => { topRow.hidden = source.value !== 'top'; });
       const per = el('input', { id: 'f-per', type: 'number', min: 1, max: 25, step: 1, required: true, value: s.perPerson });
       const buffer = el('input', { id: 'f-buffer', type: 'number', min: 0, max: bufMax(s.perPerson), step: 1, required: true, value: s.buffer });
+      const rounds = el('input', { id: 'f-rounds', type: 'number', min: 0, max: 200, step: 1, placeholder: 'All', value: s.rounds || '' });
       // lowering songs per person clamps removals to the new max so both can still be sent
       const fixMax = () => {
         const m = bufMax(Number(per.value));
@@ -369,18 +370,20 @@
       const hp = el('input', { id: 'f-hp', type: 'checkbox', checked: s.hostPlays });
       const push = () => {
         fixMax();
-        if (!per.checkValidity() || !buffer.checkValidity()) { showError('Songs per person 1-25, removals 0 to songs-1'); return false; }
+        if (!per.checkValidity() || !buffer.checkValidity() || !rounds.checkValidity()) { showError('Songs per person 1-25, removals 0 to songs-1, rounds 0-200 or blank'); return false; }
         showError('');
         send({ type: 'settings', settings: {
-          source: source.value, topRange: range.value, topLimit: Number(lim.value), perPerson: Number(per.value), buffer: Number(buffer.value), timer: !nt.checked, hostPlays: hp.checked } });
+          source: source.value, topRange: range.value, topLimit: Number(lim.value), perPerson: Number(per.value), buffer: Number(buffer.value), timer: !nt.checked, hostPlays: hp.checked, rounds: Number(rounds.value) } });
         return true;
       };
-      for (const i of [source, range, lim, per, buffer, nt, hp]) i.addEventListener('change', push);
+      for (const i of [source, range, lim, per, buffer, rounds, nt, hp]) i.addEventListener('change', push);
       out.push(el('section', { id: 'lobby-settings' }, el('h2', { text: 'Settings' }),
         el('label', { htmlFor: 'f-source', text: 'Song source' }), source, topRow,
         el('label', { htmlFor: 'f-per', text: 'Songs per person' }), per,
         el('label', { htmlFor: 'f-buffer', text: 'Removals each' }), buffer,
         el('p', { class: 'muted', text: 'Everyone ends up with (songs per person - removals) songs in the game; if you do not remove enough, random ones are dropped.' }),
+        el('label', { htmlFor: 'f-rounds', text: 'Rounds' }), rounds,
+        el('p', { class: 'muted', text: 'Leave blank to play every song. With fewer rounds, songs are drawn at random, so nobody can count who is left.' }),
         el('label', { htmlFor: 'f-notimer' }, nt, 'No timer'),
         el('p', { class: 'muted', text: 'Rounds end when everyone has guessed or you press Reveal now. Correct guesses score a flat 1000.' }),
         el('label', { htmlFor: 'f-hp' }, hp, 'I play too (host guesses)'),
@@ -614,6 +617,7 @@
       const set = (id, v) => { const f = $(id); if (f && document.activeElement !== f) f[typeof v === 'boolean' ? 'checked' : 'value'] = v; };
       set('f-source', view.settings.source); set('f-per', view.settings.perPerson);
       set('f-buffer', view.settings.buffer);
+      set('f-rounds', view.settings.rounds || '');
       if ($('f-buffer') && document.activeElement !== $('f-per')) $('f-buffer').max = bufMax(view.settings.perPerson);
       set('f-notimer', view.settings.timer === false);
       set('f-hp', view.settings.hostPlays);

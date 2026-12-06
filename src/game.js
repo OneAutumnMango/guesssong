@@ -9,7 +9,7 @@ export class Game {
     this.rng = rng;
     this.durationMs = durationMs;
     this.phase = 'lobby';
-    this.settings = { source: 'top', topRange: 'short_term', topLimit: 50, perPerson: 4, buffer: 1, hostPlays: true, timer: true };
+    this.settings = { source: 'top', topRange: 'short_term', topLimit: 50, perPerson: 4, buffer: 1, hostPlays: true, timer: true, rounds: 0 };
     this.hostId = null;
     this.deadline = null;
     this.players = new Map(); // id -> { id, name, connected, score }
@@ -54,6 +54,7 @@ export class Game {
       buffer: (v) => Number.isInteger(v) && v >= 0 && v <= 20,
       hostPlays: (v) => typeof v === 'boolean',
       timer: (v) => typeof v === 'boolean',
+      rounds: (v) => Number.isInteger(v) && v >= 0 && v <= 200, // 0 = every song
     };
     const next = {};
     for (const k of Object.keys(ok)) {
@@ -91,6 +92,10 @@ export class Game {
     }
     this.effBuffer = Math.min(this.settings.buffer, least - 1);
     this.keep = least - this.effBuffer; // everyone ends with exactly this many songs
+    const max = ids.length * this.keep;
+    if (this.settings.rounds > max) {
+      throw new Error(`Too many rounds: ${ids.length} players x ${this.keep} songs each allows at most ${max}`);
+    }
     this.tracks = picked;
     this.phase = 'review';
   }
@@ -130,7 +135,7 @@ export class Game {
       const j = Math.floor(this.rng() * (i + 1));
       [q[i], q[j]] = [q[j], q[i]];
     }
-    this.queue = q;
+    this.queue = this.settings.rounds ? q.slice(0, this.settings.rounds) : q; // a short game leaves players with uneven song counts
     this.round = 0;
     this.phase = 'between';
     return true;

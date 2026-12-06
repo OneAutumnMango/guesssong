@@ -195,7 +195,7 @@ test('configure validates input atomically', () => {
   assert.throws(() => g.configure({ topLimit: 7 }), Error);
   g.configure({ topRange: 'short_term', topLimit: 50 });
   g.configure({ perPerson: 10, buffer: 0, hostPlays: false, source: 'liked', evil: 1, total: 99 });
-  assert.deepEqual(g.settings, { source: 'liked', topRange: 'short_term', topLimit: 50, perPerson: 10, buffer: 0, hostPlays: false, timer: true });
+  assert.deepEqual(g.settings, { source: 'liked', topRange: 'short_term', topLimit: 50, perPerson: 10, buffer: 0, hostPlays: false, timer: true, rounds: 0 });
   g.configure({ buffer: 3 });
   g.configure({ perPerson: 2, buffer: 1 }); // valid together although the old buffer was 3
   assert.deepEqual([g.settings.perPerson, g.settings.buffer], [2, 1]);
@@ -554,4 +554,20 @@ test('no timer: never "Time is up", flat 1000 for correct, 0 for wrong', () => {
   g.guess(x, 'zz');
   g.endRound();
   assert.equal(g.view(o2).reveal.deltas[x], 0);
+});
+
+test('rounds limits the game to a random draw; 0 plays every song; too many blocks start', () => {
+  for (const [rounds, total] of [[0, 6], [4, 4], [6, 6]]) {
+    const g = mk();
+    g.configure({ rounds });
+    toBetween(g);
+    assert.equal(g.view('a').round.total, total);
+  }
+  const over = mk();
+  over.configure({ rounds: 7 });
+  assert.throws(() => toBetween(over), /at most 6/);
+  assert.equal(over.phase, 'lobby');
+  over.configure({ rounds: 6 }); // host can correct it and start
+  toBetween(over);
+  for (const rounds of [-1, 1.5, 201, '3']) assert.throws(() => mk().configure({ rounds }));
 });

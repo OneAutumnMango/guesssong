@@ -962,7 +962,7 @@ test('default settings: review view carries keep/removalsLeft and players carry 
     const { hc } = await pair(t);
     hc.send({ type: 'start' });
     const v = (await hc.phase('review')).view;
-    assert.deepEqual(v.settings, { source: 'top', topRange: 'short_term', topLimit: 50, perPerson: 4, buffer: 1, hostPlays: true, timer: true });
+    assert.deepEqual(v.settings, { source: 'top', topRange: 'short_term', topLimit: 50, perPerson: 4, buffer: 1, hostPlays: true, timer: true, rounds: 0 });
     assert.equal(v.myTracks.length, 4);
     assert.equal(v.keep, 3);
     assert.equal(v.removalsLeft, 1);
