@@ -79,6 +79,8 @@ Permanent: create a named tunnel and route `guesssong.example.com` to `http://lo
 4. Each round lasts 20 seconds. The host's device plays the song; everyone else guesses whose it is. The song's owner does not guess their own song.
 5. A correct guess scores 1000 down to 500 by speed; wrong or no guess scores 0. After each round you see the reveal and scoreboard.
 
+6. After the last round everyone stays on the final scores and the host can press **New game**. During a game the host can press **Stop game** (with a confirmation). Both return the room to the lobby with the same code and settings; scores and songs are reset and new people can join. Spotify tokens are discarded when a game starts, so each browser logs in again automatically. Start stays disabled until everyone is back; players who are disconnected when the game ends or is stopped are removed, as is any player who has not logged in again and stays away for 30 seconds. A player who has logged in again and then stays away for 30 seconds keeps their seat but no longer blocks Start. If the host has not logged in again and stays away for 2 minutes, the next connected player becomes host (and is set to play).
+
 Songs dealt per player = min(songs per person, smallest player pool after removing duplicates); each player keeps that minus the removals.
 
 No timer: the host can turn the round timer off. Rounds then end when everyone has guessed or the host presses "Reveal now", and a correct guess scores a flat 1000.

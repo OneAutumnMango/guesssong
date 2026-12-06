@@ -571,3 +571,31 @@ test('rounds limits the game to a random draw; 0 plays every song; too many bloc
   toBetween(over);
   for (const rounds of [-1, 1.5, 201, '3']) assert.throws(() => mk().configure({ rounds }));
 });
+
+test('reset returns to the lobby, keeping players and settings; refused in the lobby', () => {
+  const g = mk();
+  assert.throws(() => g.reset(), /Already in the lobby/);
+  g.configure({ timer: false });
+  toBetween(g);
+  g.beginRound();
+  const owner = g.queue[0].ownerId;
+  g.guess(owner === 'a' ? 'b' : 'a', owner);
+  g.endRound();
+  g.reset();
+  assert.equal(g.phase, 'lobby');
+  assert.equal(g.settings.timer, false);
+  assert.equal(g.hostId, 'a');
+  assert.deepEqual(g.view('a').players.map((p) => [p.id, p.score, p.streak, p.ready]), [['a', 0, 0, false], ['b', 0, 0, false]]);
+  assert.deepEqual([g.queue, g.tracks, g.removals, g.round, g.deadline, g.guesses.size], [[], {}, {}, 0, null, 0]);
+  g.addPlayer('c', 'Cat');
+  g.start({ a: pool('a'), b: pool('b'), c: pool('c') });
+  assert.equal(g.view('a').removalsLeft, 1);
+});
+
+test('passHost removes the old host and makes the new host a player', () => {
+  const g = mk();
+  g.addPlayer('c', 'Cat');
+  g.configure({ hostPlays: false });
+  g.passHost('b');
+  assert.deepEqual([g.hostId, g.settings.hostPlays, g.participants()], ['b', true, ['b', 'c']]);
+});

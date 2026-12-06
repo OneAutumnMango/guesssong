@@ -18,29 +18,117 @@ const STATE_TTL = 10 * 60 * 1000;
 const ABANDON_TTL = 30 * 60 * 1000;
 const LETTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json' };
-const HOST_ONLY = new Set(['settings', 'start', 'play', 'next', 'addBot', 'removeBot', 'pause', 'resume', 'reveal']);
+const HOST_ONLY = new Set(['settings', 'start', 'play', 'next', 'addBot', 'removeBot', 'pause', 'resume', 'reveal', 'toLobby']);
 const defaultPublic = fileURLToPath(new URL('../public', import.meta.url));
 
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
-export function createServer({ clientId, publicUrl: rawPublicUrl, spotify = realSpotify, durationMs = 20000, publicDir = defaultPublic, fetchTimeoutMs = 15000, pingMs = 30000, devMode = false, botDelayMs = [2000, 15000] }) {
+export function createServer({ clientId, publicUrl: rawPublicUrl, spotify = realSpotify, durationMs = 20000, publicDir = defaultPublic, fetchTimeoutMs = 15000, pingMs = 30000, devMode = false, botDelayMs = [2000, 15000], returnDropMs = 30000 }) {
   const pending = new Map(); // state -> { verifier, room, createdAt }
-  const rooms = new Map(); // code -> { game, players: Map<key,{id,token,socket}>, bots: ids, botTimers: Set, botN, timer, starting, emptySince }
+  const rooms = new Map(); // code -> { game, players: Map<key,{id,token,socket}>, bots: ids, botTimers: Set, botN, timer, starting, emptySince, returned, drops, idle }
   const publicUrl = rawPublicUrl.replace(/\/$/, '');
   const redirectUri = publicUrl + '/callback';
   const root = resolve(publicDir);
 
   const send = (ws, m) => { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)); };
 
-  function broadcast(code, room) {
-    for (const p of room.players.values()) {
-      if (p.socket) send(p.socket, { type: 'state', view: { ...room.game.view(p.id), code, joinUrl: joinUrl(publicUrl, code), ...(devMode && { dev: true }) } });
+  // Tokens are dropped at start, so a lobby can hold players who must log in again. Never while a start is
+  // in flight: the callback stores no token then, and the client would redirect in a loop.
+  const needsToken = (room, e) => room.game.phase === 'lobby' && !room.starting && !e.token;
+
+  // Players a returned-to lobby is still waiting for: away, or not logged in again yet.
+  function waitingFor(room) {
+    if (!room.returned || room.game.phase !== 'lobby') return [];
+    return [...room.players.values()].filter((e) => (!e.token || !room.game.players.get(e.id).connected) && !(e.token && room.idle.get(e.id) === null)).map((e) => e.id);
+  }
+
+  // A logged-in player who stays away for returnDropMs stays in the room but no longer blocks Start.
+  // room.idle: id -> timer, or null once the delay has passed.
+  function syncIdle(code, room) {
+    const away = new Set(room.returned && room.game.phase === 'lobby' ? [...room.players.values()].filter((e) => e.token && !e.socket).map((e) => e.id) : []);
+    for (const [id, t] of room.idle) {
+      if (!away.has(id)) { clearTimeout(t); room.idle.delete(id); }
     }
-    if (room.game.phase === 'finished') { // final state already sent above
-      clearTimeout(room.timer);
-      clearBots(room);
-      rooms.delete(code);
-      for (const p of room.players.values()) p.socket?.close(1000);
+    for (const id of away) {
+      if (room.idle.has(id)) continue;
+      room.idle.set(id, setTimeout(() => {
+        room.idle.set(id, null);
+        if (rooms.get(code) === room) broadcast(code, room);
+      }, returnDropMs).unref());
+    }
+  }
+
+  function broadcast(code, room) {
+    syncDrops(code, room);
+    syncIdle(code, room);
+    const waiting = waitingFor(room);
+    const loggingIn = waiting.filter((id) => [...room.players.values()].some((e) => e.id === id && !e.token));
+    for (const p of room.players.values()) {
+      if (p.socket) send(p.socket, { type: 'state', view: { ...room.game.view(p.id), code, joinUrl: joinUrl(publicUrl, code), needsToken: needsToken(room, p), waiting, loggingIn, ...(devMode && { dev: true }) } });
+    }
+  }
+
+  function clearDrops(room) {
+    for (const t of [...room.drops.values(), ...room.idle.values()]) clearTimeout(t);
+    room.drops.clear();
+    room.idle.clear();
+  }
+
+  // In a returned-to lobby, someone who has not logged in again (no token) and stays away must not block
+  // Start: a player is removed after returnDropMs; the host, after 4x that, hands over the role. Logging in
+  // protects them (a locked phone is not removed). Runs on every broadcast, which follows every change.
+  const stranded = (room, e) => room.returned && room.game.phase === 'lobby' && !e.token && !e.socket;
+
+  // The first connected human, in join order, who could take over as host.
+  function heir(room) {
+    const entries = [...room.players.values()];
+    return [...room.game.players.keys()].find((id) => id !== room.game.hostId && entries.some((e) => e.id === id && e.socket));
+  }
+
+  // room.drops: id -> timer, or null for a host whose time is up while nobody could take over.
+  function syncDrops(code, room) {
+    const away = new Set([...room.players.values()].filter((e) => stranded(room, e)).map((e) => e.id));
+    for (const [id, t] of room.drops) {
+      if (!away.has(id)) { clearTimeout(t); room.drops.delete(id); }
+    }
+    for (const id of away) {
+      const overdue = room.drops.get(id) === null && heir(room) !== undefined;
+      if (room.drops.has(id) && !overdue) continue;
+      const delay = overdue ? 0 : id === room.game.hostId ? 4 * returnDropMs : returnDropMs;
+      room.drops.set(id, setTimeout(() => dropPlayer(code, room, id), delay).unref());
+    }
+  }
+
+  // Timer callback: must not throw.
+  function dropPlayer(code, room, id) {
+    room.drops.delete(id);
+    if (rooms.get(code) !== room || room.game.phase !== 'lobby') return;
+    const entry = [...room.players.values()].find((e) => e.id === id);
+    if (!entry || !stranded(room, entry)) return;
+    if (!room.starting) { // mid-start the player list must not change; broadcast re-arms
+      if (id !== room.game.hostId) removeAway(room, id);
+      else {
+        const next = heir(room);
+        if (next === undefined) { room.drops.set(id, null); return; }
+        for (const [key, e] of room.players) if (e === entry) room.players.delete(key);
+        room.game.passHost(next);
+      }
+    }
+    broadcast(code, room);
+  }
+
+  function removeAway(room, id) {
+    for (const [key, e] of room.players) if (e.id === id) room.players.delete(key);
+    room.game.removePlayer(id);
+  }
+
+  function returnToLobby(room) {
+    room.game.reset(); // throws in the lobby, before anything else is touched
+    clearTimeout(room.timer);
+    clearBots(room);
+    room.returned = true;
+    for (const e of [...room.players.values()]) {
+      if (!e.socket && e.id !== room.game.hostId) removeAway(room, e.id);
     }
   }
 
@@ -111,6 +199,8 @@ export function createServer({ clientId, publicUrl: rawPublicUrl, spotify = real
 
   async function doStart(code, room) {
     if (room.starting) throw new Error('Start already in progress');
+    const waiting = waitingFor(room);
+    if (waiting.length) throw new Error(`Still waiting for: ${waiting.map((id) => room.game.players.get(id).name).join(', ')}`);
     room.starting = true;
     try {
       const { game } = room;
@@ -150,6 +240,8 @@ export function createServer({ clientId, publicUrl: rawPublicUrl, spotify = real
       for (const p of room.players.values()) p.token = null; // tokens never outlive a successful start
     } finally {
       room.starting = false;
+      // a failed start can leave someone who logged in again meanwhile without a token: tell them
+      if ([...room.players.values()].some((e) => needsToken(room, e))) broadcast(code, room);
     }
   }
 
@@ -242,6 +334,9 @@ export function createServer({ clientId, publicUrl: rawPublicUrl, spotify = real
             game.guess(me, m.playerId, ws.rtt); }
           if (game.allGuessed()) return finishRound(code, room);
           break;
+        case 'toLobby':
+          returnToLobby(room);
+          break;
         case 'next':
           game.next();
           break;
@@ -320,7 +415,7 @@ export function createServer({ clientId, publicUrl: rawPublicUrl, spotify = real
     if (roomCode === 'new') {
       if (rooms.size >= MAX_ROOMS) return page(res, 503, 'The server is full right now. Try again later.');
       do { roomCode = Array.from({ length: 4 }, () => LETTERS[randomInt(LETTERS.length)]).join(''); } while (rooms.has(roomCode));
-      room = { game: new Game({ durationMs }), players: new Map(), bots: [], botTimers: new Set(), botN: 0, timer: null, starting: false, emptySince: Date.now() };
+      room = { game: new Game({ durationMs }), players: new Map(), bots: [], botTimers: new Set(), botN: 0, timer: null, starting: false, emptySince: Date.now(), returned: false, drops: new Map(), idle: new Map() };
       rooms.set(roomCode, room);
     } else {
       room = rooms.get(roomCode);
@@ -402,13 +497,13 @@ export function createServer({ clientId, publicUrl: rawPublicUrl, spotify = real
     const now = Date.now();
     for (const [s, p] of pending) if (now - p.createdAt > STATE_TTL) pending.delete(s);
     for (const [code, r] of rooms) {
-      if (r.emptySince && now - r.emptySince > ABANDON_TTL) { clearTimeout(r.timer); clearBots(r); rooms.delete(code); }
+      if (r.emptySince && now - r.emptySince > ABANDON_TTL) { clearTimeout(r.timer); clearBots(r); clearDrops(r); rooms.delete(code); }
     }
   }, 60000);
   sweep.unref();
   server.on('close', () => {
     clearInterval(sweep);
-    for (const r of rooms.values()) { clearTimeout(r.timer); clearBots(r); }
+    for (const r of rooms.values()) { clearTimeout(r.timer); clearBots(r); clearDrops(r); }
     wss.close();
   });
 

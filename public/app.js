@@ -60,7 +60,7 @@
   const btn = (text, onclick, cls, focus) => el('button', { type: 'button', text, onclick, class: cls || '', 'data-focus': focus || text });
 
   // --- socket
-  let ws = null, retry = 0, view = null, closing = false, awaitingHello = false, reconnectTimer = null;
+  let ws = null, retry = 0, view = null, redirecting = false, closing = false, awaitingHello = false, reconnectTimer = null;
   let prevViewPaused = null;
   let guessErrTimer = null, localDeadline = null, timeUp = false, guessBtns = [], guessPending = false;
   let pausedIntent = false, revealClicked = false, lastSent = '', lastLocalPauseAt = -1e9;
@@ -89,11 +89,12 @@
     ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
     ws.onopen = () => { awaitingHello = true; retry = 0; guessPending = false; $('banner').hidden = true; send({ type: 'hello', key }); };
     ws.onmessage = (ev) => {
+      if (redirecting) return;
       let m; try { m = JSON.parse(ev.data); } catch (e) { return; }
       if (m.type === 'error') {
         if (awaitingHello) { // hello rejected: terminal, do not retry
           closing = true; ws.close(); clearSeat();
-          if (!view || view.phase !== 'finished') ended('That game is no longer running');
+          ended('Your seat is no longer available. You may have been removed while away, or the game has ended.');
         } else {
           const guessErr = lastSent === 'guess';
           if (guessErr) guessPending = false;
@@ -108,8 +109,7 @@
       } else if (m.type === 'state') {
         awaitingHello = false; if (!guessErrTimer) showError(''); view = m.view;
         if (view.myGuess || view.phase !== 'playing') guessPending = false;
-        if (view.phase === 'finished') clearSeat();
-        else if (typeof view.code === 'string' && view.code && view.code !== savedCode) { savedCode = view.code; saveSeat(key, view.code); }
+        if (typeof view.code === 'string' && view.code && view.code !== savedCode) { savedCode = view.code; saveSeat(key, view.code); }
         const r = view.round || {};
         // a state sent before our own pause/resume click was processed must not undo the local intent
         if (performance.now() - lastLocalPauseAt > 1000) pausedIntent = !!r.paused;
@@ -117,11 +117,17 @@
         prevViewPaused = view.phase === 'playing' ? !!r.paused : null;
         localDeadline = view.phase === 'playing' && Number.isFinite(r.remainingMs) ? performance.now() + r.remainingMs : null;
         render();
+        // the server dropped our Spotify token when the last game started: log in again for a fresh one
+        const code = roomCode();
+        if (view.phase === 'lobby' && view.needsToken && code) {
+          redirecting = closing = true; // the new login replaces this key and socket
+          location.replace('/login?room=' + encodeURIComponent(code));
+        }
       }
     };
     ws.onclose = (ev) => {
       if (closing) return;
-      if (ev.code === 1000) { closing = true; if (!view || view.phase !== 'finished') ended('This session ended (opened elsewhere or the room closed). Rejoin from the home page.'); $('banner').hidden = true; return; }
+      if (ev.code === 1000) { closing = true; ended('This session ended (opened elsewhere or the room closed). Rejoin from the home page.'); $('banner').hidden = true; return; }
       $('banner-text').textContent = 'Reconnecting…';
       $('banner').hidden = false;
       reconnectTimer = setTimeout(connect, Math.min(1000 * 2 ** retry, 5000));
@@ -228,7 +234,7 @@
       embedPhase = view.phase;
       playClicked = playSent = fallback = slowLoad = false;
       clearInterval(watchTimer);
-      if (view.phase === 'between' && controller && controller.pause) controller.pause();
+      if ((view.phase === 'between' || view.phase === 'lobby') && controller && controller.pause) controller.pause();
     }
     if (view.phase === 'finished' && controller && controller.pause) controller.pause();
     if (!embedStarted) { embedStarted = true; pendingUri = view.nextUri || null; loadEmbedScript(); }
@@ -247,7 +253,7 @@
   }
 
   // --- rendering
-  let tick = null, lastPhase = null;
+  let tick = null, lastPhase = null, lastHost = false;
   const isHost = () => view.you === view.hostId;
   const tag = (p) => p.name + (p.bot ? ' (test)' : '');
   const nameOf = (id) => { const p = view.players.find((x) => x.id === id); return p ? tag(p) : '?'; };
@@ -319,7 +325,14 @@
       el('p', { class: 'big', text: view.code || '' }),
       el('ul', {}, ...view.players.map((p) => el('li', {},
         nameSpan(p, (p.id === view.hostId ? ' (host)' : '') + (p.id === view.you ? ' (you)' : '')),
-        el('span', { class: 'muted', text: p.connected ? '' : 'offline' }))))];
+        el('span', { class: 'muted', text: (view.loggingIn || []).includes(p.id) ? 'logging in…' : waiting().includes(p.id) ? 'reconnecting…' : p.connected ? '' : 'offline' }))))];
+  }
+  const waiting = () => view.waiting || [];
+  function syncStart() {
+    const b = $('start-btn'), note = $('start-note');
+    if (!b) return;
+    b.disabled = waiting().length > 0;
+    note.textContent = b.disabled ? 'Waiting for ' + waiting().map(nameOf).join(', ') + ' to get back…' : '';
   }
 
   const RANGES = { short_term: 'last 4 weeks', medium_term: 'last 6 months', long_term: 'all time' };
@@ -387,7 +400,8 @@
         el('label', { htmlFor: 'f-notimer' }, nt, 'No timer'),
         el('p', { class: 'muted', text: 'Rounds end when everyone has guessed or you press Reveal now. Correct guesses score a flat 1000.' }),
         el('label', { htmlFor: 'f-hp' }, hp, 'I play too (host guesses)'),
-        btn('Start', () => { if (push()) send({ type: 'start' }); })));
+        el('p', { id: 'start-note', class: 'muted' }),
+        Object.assign(btn('Start', () => { if (push()) send({ type: 'start' }); }), { id: 'start-btn' })));
     } else {
       out.push(el('p', { id: 'settings-summary', class: 'muted', text: settingsSummary() }));
       out.push(el('p', { class: 'muted', text: 'Waiting for the host to start…' }));
@@ -581,7 +595,27 @@
   function finished() {
     const sb = scoreboard();
     sb.classList.remove('side'); // nothing else on screen: keep the final scores in the main column
-    return [el('h2', { text: 'Game over' }), sb, el('a', { class: 'btn secondary', href: '/', text: 'Home page' })];
+    return [el('h2', { text: 'Game over' }), sb,
+      isHost() ? btn('New game', () => send({ type: 'toLobby' }), '', 'new-game') : el('p', { class: 'muted', text: 'Waiting for the host to start a new game…' }),
+      el('a', { class: 'btn secondary', href: '/', text: 'Home page' })];
+  }
+
+  const stopButton = () => btn('Stop game', () => {
+    if (!window.confirm('Are you sure you want to stop this game? Everyone returns to the lobby and scores are lost.')) return;
+    // states that arrived while the dialog blocked the page are handled first, then the phase is checked
+    setTimeout(() => { if (['review', 'between', 'playing', 'reveal'].includes(view.phase)) send({ type: 'toLobby' }); }, 100);
+  }, 'secondary', 'stop-game');
+
+  // a same-page return to the lobby: nothing of the last game may keep running or showing
+  function resetGameUi() {
+    clearInterval(tick); clearInterval(watchTimer); clearGuessErr();
+    if (controller && controller.pause) controller.pause();
+    localDeadline = null; timeUp = false; guessBtns = []; guessPending = false; pausedIntent = false; revealClicked = false;
+    loadedUri = pendingUri = null; // the next game reloads its track even if it is the same one
+    audioStarted = audioPlaying = audioEnded = seeking = false; audioPos = audioDur = 0; prevPaused = undefined;
+    prevStreak = 0; streakRound = -1; streakLost = false; playRound = -1;
+    frames.clear();
+    setEmbedVisible(false); $('embed-note').hidden = true; $('live').textContent = '';
   }
 
   const phases = { lobby, review, between, playing, reveal, finished };
@@ -603,13 +637,14 @@
   }
 
   function render() {
+    if (view.phase === 'lobby' && lastPhase && lastPhase !== 'lobby') resetGameUi();
     if (view.phase === 'review' && lastPhase === 'review' && $('review-list')) {
       syncReview();
     } else if (view.phase === 'playing' && lastPhase === 'playing' && playRound === view.round.index && $('play-slot')) {
       syncPlaying(); refreshScoreboard(); updCountdown();
     } else if (view.phase === 'reveal' && lastPhase === 'reveal' && $('reveal-card') && $('reveal-card').dataset.round === String(view.round.index)) {
       refreshScoreboard();
-    } else if (view.phase === 'lobby' && lastPhase === 'lobby' && $('lobby-players')) {
+    } else if (view.phase === 'lobby' && lastPhase === 'lobby' && lastHost === isHost() && $('lobby-players')) { // a new host needs the host UI built
       // keep the settings form (typing, focus) intact; only refresh the player list and idle fields
       $('lobby-players').replaceChildren(...lobbyPlayers());
       syncBots();
@@ -627,7 +662,9 @@
       const a = document.activeElement;
       const fk = a && a.dataset ? a.dataset.focus || a.id : null;
       const f = phases[view.phase];
-      mount(f ? f() : [el('p', { text: 'Unknown state' })]);
+      const kids = f ? f() : [el('p', { text: 'Unknown state' })];
+      if (isHost() && ['review', 'between', 'playing', 'reveal'].includes(view.phase)) kids.push(stopButton());
+      mount(kids);
       if (pendingReviewSync) { pendingReviewSync = false; syncReview(); }
       if (pendingPlaySync) { pendingPlaySync = false; syncPlaying(); updCountdown(); }
       if (fk) {
@@ -635,8 +672,9 @@
         if (t) t.focus();
       }
     }
-    if (view.phase === 'lobby') { syncBots(); syncQr(); }
+    if (view.phase === 'lobby') { syncBots(); syncQr(); syncStart(); }
     lastPhase = view.phase;
+    lastHost = isHost();
     devBanner();
     syncEmbed();
   }

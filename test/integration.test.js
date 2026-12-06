@@ -160,8 +160,10 @@ test('full game flow, permissions, reconnect, cleanup', async () => {
     await hc2.phase('finished');
     await jc.phase('finished');
 
-    const gone = await t.login(code, 'J');
-    assert.notEqual(gone.res.status, 302);
+    // the room and its sockets survive the end of the game
+    assert.ok(t.server.rooms.has(code));
+    assert.equal(jc.ws.readyState, WebSocket.OPEN);
+    assert.equal((await t.login(code, 'S')).res.status, 403);
   } finally {
     await t.close();
   }
@@ -563,7 +565,7 @@ test('dev mode: solo host plays a full game with test players', async () => {
       if (nx.view.phase === 'finished') break;
     }
     assert.equal(rounds, 6);
-    assert.equal(t.server.rooms.size, 0);
+    assert.equal(t.server.rooms.size, 1);
     assert.equal(room.botTimers.size, 0);
   } finally {
     await t.close();
@@ -665,7 +667,7 @@ test('dev: host who does not play can play with test players to the end', async 
       const nx = await hc.until((m) => m.type === 'state' && ['between', 'finished'].includes(m.view.phase));
       if (nx.view.phase === 'finished') break;
     }
-    assert.equal(t.server.rooms.size, 0);
+    assert.equal(t.server.rooms.size, 1);
     assert.equal(room.botTimers.size, 0);
   } finally {
     await t.close();
@@ -1087,4 +1089,308 @@ test('top-track settings reach fetchPool', async () => {
 test('favicon is linked from both pages and served as svg', () => {
   for (const f of ['index.html', 'play.html']) assert.match(readFileSync(new URL('../public/' + f, import.meta.url), 'utf8'), /<link rel="icon" href="favicon\.svg"/);
   assert.match(readFileSync(new URL('../public/favicon.svg', import.meta.url), 'utf8'), /^<svg /);
+});
+
+// return to the lobby ("New game" / "Stop game")
+const state = (c, pred) => c.until((m) => m.type === 'state' && pred(m.view));
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// what the client does when its state says needsToken
+async function relogin(t, code, name) {
+  const r = await t.login(code, name);
+  assert.equal(r.res.status, 302);
+  const c = await t.connect(r.key);
+  return { c, key: r.key, view: (await c.phase('lobby')).view };
+}
+
+test('toLobby: host only, refused in the lobby; keeps code, host and settings and resets the game', async () => {
+  const t = await boot(300);
+  try {
+    const { h, hc, jc, code } = await pair(t);
+    hc.send({ type: 'toLobby' });
+    await errMsg(hc, /Already in the lobby/);
+    hc.send({ type: 'settings', settings: { perPerson: 2, buffer: 0 } });
+    hc.send({ type: 'start' });
+    await hc.phase('review');
+    jc.send({ type: 'toLobby' });
+    await errMsg(jc, /host/i);
+    hc.send({ type: 'toLobby' });
+    const hv = (await hc.phase('lobby')).view;
+    const jv = (await jc.phase('lobby')).view;
+    assert.deepEqual([hv.code, hv.hostId, hv.settings.perPerson], [code, 'H', 2]);
+    assert.deepEqual([hv.needsToken, jv.needsToken], [true, true]);
+    assert.deepEqual([hv.waiting, hv.loggingIn], [['H', 'J'], ['H', 'J']]);
+    assert.doesNotMatch(JSON.stringify([hv, jv]), new RegExp(`tok-|${h.key}`));
+    hc.send({ type: 'start' });
+    await errMsg(hc, /waiting for: H, J/i);
+
+    // same-account login stores a fresh token and rotates the key
+    const h2 = await relogin(t, code, 'H');
+    assert.equal(h2.view.needsToken, false);
+    assert.notEqual(h2.key, h.key);
+    assert.deepEqual(h2.view.waiting, ['J']);
+    h2.c.send({ type: 'start' });
+    await errMsg(h2.c, /waiting for: J/i);
+    const j2 = await relogin(t, code, 'J');
+    assert.deepEqual([j2.view.needsToken, j2.view.waiting], [false, []]);
+    const k = await relogin(t, code, 'K'); // new people can join
+    assert.deepEqual([k.view.players.length, k.view.waiting], [3, []]);
+    h2.c.send({ type: 'start' });
+    await h2.c.phase('review');
+  } finally {
+    await t.close();
+  }
+});
+
+test('toLobby after a finished game resets scores; the old key still says hello', async () => {
+  const t = await boot(300);
+  try {
+    const { h, hc, jc, game } = await startedPair(t, { timer: false, rounds: 1 });
+    hc.send({ type: 'play' });
+    await hc.phase('playing');
+    const owner = game.queue[0].ownerId;
+    (owner === 'H' ? jc : hc).send({ type: 'guess', playerId: owner });
+    await hc.phase('reveal');
+    hc.send({ type: 'next' });
+    await hc.phase('finished');
+    const again = await t.connect(h.key);
+    await again.phase('finished');
+    again.send({ type: 'toLobby' });
+    const v = (await again.phase('lobby')).view;
+    assert.ok(v.players.every((p) => p.score === 0 && p.streak === 0 && !p.ready));
+  } finally {
+    await t.close();
+  }
+});
+
+for (const phase of ['between', 'playing', 'reveal']) {
+  test(`toLobby from ${phase} cancels round and test player timers`, async () => {
+    const t = await boot(200, { opts: { devMode: true, botDelayMs: [150, 200] } });
+    try {
+      const { hc, room } = await devHost(t);
+      hc.send({ type: 'addBot' });
+      await players(hc, 2);
+      hc.send({ type: 'settings', settings: { perPerson: 2, buffer: 0, timer: phase !== 'reveal' } });
+      hc.send({ type: 'start' });
+      await hc.phase('review');
+      hc.send({ type: 'ready' });
+      await hc.phase('between');
+      if (phase !== 'between') { hc.send({ type: 'play' }); await hc.phase('playing'); }
+      if (phase === 'reveal') { hc.send({ type: 'reveal' }); await hc.phase('reveal'); }
+      hc.send({ type: 'toLobby' });
+      const v = (await hc.phase('lobby')).view;
+      assert.deepEqual(v.players.map((p) => p.id), ['H', 'bot:1']); // test players are kept
+      assert.equal(room.botTimers.size, 0);
+      hc.msgs.length = 0;
+      await sleep(1500); // past 200 + 1100 grace
+      assert.equal(room.game.phase, 'lobby');
+      assert.equal(room.game.guesses.size, 0);
+      assert.deepEqual(hc.msgs, []);
+    } finally {
+      await t.close();
+    }
+  });
+}
+
+test('toLobby removes disconnected players but never test players', async () => {
+  const t = await boot(300);
+  try {
+    const { hc, jc, j, code } = await pair(t);
+    hc.send({ type: 'start' });
+    await hc.phase('review');
+    jc.ws.terminate();
+    await state(hc, (v) => v.players.some((p) => !p.connected));
+    hc.send({ type: 'toLobby' });
+    const v = (await hc.phase('lobby')).view;
+    assert.deepEqual(v.players.map((p) => p.id), ['H']);
+    assert.equal(t.server.rooms.get(code).players.size, 1);
+    const old = await t.connect(j.key);
+    await errMsg(old, /Unknown key/);
+  } finally {
+    await t.close();
+  }
+});
+
+test('after toLobby, a player still away after the delay is removed; others and the host stay', async () => {
+  const t = await boot(300, { opts: { returnDropMs: 250 } });
+  try {
+    const { hc, jc, code } = await pair(t);
+    const k = await t.connect((await t.login(code, 'K')).key);
+    await k.phase('lobby');
+    hc.send({ type: 'start' });
+    await hc.phase('review');
+    hc.send({ type: 'toLobby' });
+    await hc.phase('lobby');
+    // everyone leaves for /login; only J comes back
+    for (const c of [hc, jc, k]) c.ws.terminate();
+    const j2 = await relogin(t, code, 'J');
+    const room = t.server.rooms.get(code);
+    await state(j2.c, (v) => !v.players.some((p) => p.id === 'K'));
+    await sleep(350);
+    assert.deepEqual([...room.game.players.keys()], ['H', 'J']);
+    assert.equal(room.players.size, 2);
+  } finally {
+    await t.close();
+  }
+});
+
+test('a player who drops while a start is in flight is not removed mid-start', async () => {
+  let release, hold = false;
+  const gate = new Promise((r) => { release = r; });
+  const sp = { ...spotify, fetchPool: async (token) => { if (hold) await gate; return spotify.fetchPool(token); } };
+  const t = await boot(300, { spotify: sp, opts: { returnDropMs: 80 } });
+  try {
+    const { hc, code } = await pair(t);
+    hc.send({ type: 'start' });
+    await hc.phase('review');
+    hc.send({ type: 'toLobby' });
+    await hc.phase('lobby');
+    const h2 = await relogin(t, code, 'H');
+    await relogin(t, code, 'J');
+    const oauth = await t.loginState(code);
+    hold = true;
+    h2.c.send({ type: 'start' });
+    const room = t.server.rooms.get(code);
+    await t.waitStarting(room);
+    assert.equal((await t.callback('J', oauth)).status, 302); // J is now away and holds no token
+    await sleep(250);
+    assert.equal(room.game.players.size, 2);
+    release();
+    await h2.c.phase('review');
+    await sleep(150);
+    assert.equal(room.game.players.size, 2);
+  } finally {
+    release();
+    await t.close();
+  }
+});
+
+test('first lobby: nobody is removed for being away', async () => {
+  const t = await boot(300, { opts: { returnDropMs: 50 } });
+  try {
+    const { hc, jc, code } = await pair(t);
+    jc.ws.terminate();
+    const v = (await state(hc, (x) => x.players.some((p) => !p.connected))).view;
+    assert.deepEqual([v.waiting, v.needsToken], [[], false]);
+    await sleep(200);
+    assert.equal(t.server.rooms.get(code).players.size, 2);
+  } finally {
+    await t.close();
+  }
+});
+
+test('a token lost during a failed start is asked for again, but not while starting', async () => {
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const sp = { ...spotify, fetchPool: async (token) => { if (token === 'tok-H') { await gate; return []; } return spotify.fetchPool(token); } };
+  const t = await boot(300, { spotify: sp });
+  try {
+    const { hc, code } = await pair(t);
+    const oauth = await t.loginState(code);
+    hc.send({ type: 'start' });
+    await t.waitStarting(t.server.rooms.get(code));
+    const res = await t.callback('J', oauth);
+    const j2 = await t.connect(res.headers.get('location').split('key=')[1]);
+    assert.equal((await j2.phase('lobby')).view.needsToken, false); // no redirect loop during the start
+    release();
+    await state(j2, (v) => v.needsToken);
+    await errMsg(hc, /Could not load songs|no songs/);
+  } finally {
+    release();
+    await t.close();
+  }
+});
+
+// a returned-to lobby with H (host), J and K, none of them logged in again yet
+async function returned(t) {
+  const p = await pair(t);
+  p.kc = await t.connect((await t.login(p.code, 'K')).key);
+  await p.kc.phase('lobby');
+  p.hc.send({ type: 'start' });
+  await p.hc.phase('review');
+  p.hc.send({ type: 'toLobby' });
+  await p.hc.phase('lobby');
+  p.room = t.server.rooms.get(p.code);
+  return p;
+}
+
+test('a logged-in player who goes away again stops blocking Start after the delay but stays', async () => {
+  const t = await boot(300, { opts: { returnDropMs: 200 } });
+  try {
+    const { code, room } = await returned(t);
+    const h = await relogin(t, code, 'H');
+    const j = await relogin(t, code, 'J');
+    const k = await relogin(t, code, 'K');
+    const t0 = performance.now();
+    j.c.ws.terminate(); // locked phone
+    const v = (await state(k.c, (x) => x.waiting.includes('J'))).view;
+    assert.deepEqual(v.loggingIn, []);
+    h.c.send({ type: 'start' });
+    await errMsg(h.c, /waiting for: J/i);
+    await state(h.c, (x) => x.waiting.length === 0); // broadcast when the delay expires
+    assert.ok(performance.now() - t0 >= 180, 'stopped waiting too early');
+    assert.ok(room.game.players.has('J'));
+    // coming back and leaving again starts a new delay
+    const back = await t.connect(j.key);
+    await back.phase('lobby');
+    back.ws.terminate();
+    await state(h.c, (x) => x.waiting.includes('J'));
+    await state(h.c, (x) => x.waiting.length === 0);
+    h.c.send({ type: 'start' });
+    assert.equal((await h.c.phase('review')).view.players.length, 3);
+  } finally {
+    await t.close();
+  }
+});
+
+test('a host away without a token hands over to the first connected player after 4x the delay', async () => {
+  const t = await boot(300, { opts: { returnDropMs: 100 } });
+  try {
+    const { h, hc, code, room } = await returned(t);
+    const j = await relogin(t, code, 'J');
+    await relogin(t, code, 'K');
+    const t0 = performance.now();
+    hc.ws.terminate();
+    const v = (await state(j.c, (x) => x.hostId !== 'H')).view;
+    assert.ok(performance.now() - t0 >= 380, 'handed over too early');
+    assert.deepEqual([v.hostId, v.players.map((p) => p.id), v.waiting], ['J', ['J', 'K'], []]);
+    assert.equal(room.players.size, 2);
+    await errMsg(await t.connect(h.key), /Unknown key/);
+    assert.equal(v.settings.hostPlays, true);
+    j.c.send({ type: 'start' });
+    await j.c.phase('review');
+  } finally {
+    await t.close();
+  }
+});
+
+test('host handover waits for someone to be connected', async () => {
+  const t = await boot(300, { opts: { returnDropMs: 50 } });
+  try {
+    const { hc, jc, kc, code, room } = await returned(t);
+    const oauth = await t.loginState(code);
+    for (const c of [hc, jc, kc]) c.ws.terminate();
+    await sleep(400); // J and K removed, the host's time is up, nobody to take over
+    assert.equal(room.game.hostId, 'H');
+    const res = await t.callback('N', oauth);
+    const n = await t.connect(res.headers.get('location').split('key=')[1]);
+    await state(n, (x) => x.hostId === 'N');
+  } finally {
+    await t.close();
+  }
+});
+
+test('a host with a token or a socket keeps the role', async () => {
+  const t = await boot(300, { opts: { returnDropMs: 50 } });
+  try {
+    const { code, room } = await returned(t); // H's socket stays, without a token
+    await relogin(t, code, 'J');
+    await sleep(400);
+    assert.equal(room.game.hostId, 'H');
+    const h = await relogin(t, code, 'H');
+    h.c.ws.terminate(); // token, no socket
+    await sleep(400);
+    assert.equal(room.game.hostId, 'H');
+  } finally {
+    await t.close();
+  }
 });

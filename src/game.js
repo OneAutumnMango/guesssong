@@ -26,6 +26,22 @@ export class Game {
     this.deltas = {};
   }
 
+  // Back to the lobby: players and settings stay, everything about the game just played is dropped.
+  reset() {
+    if (this.phase === 'lobby') throw new Error('Already in the lobby');
+    this.phase = 'lobby';
+    this.round = 0;
+    this.queue = [];
+    this.tracks = {};
+    this.removals = {};
+    this.effBuffer = this.keep = 0;
+    this.ready.clear();
+    this.guesses.clear();
+    this.deltas = {};
+    this.deadline = this.roundStart = this.pausedAt = null;
+    for (const p of this.players.values()) p.score = p.streak = 0;
+  }
+
   addPlayer(id, name, isHost = false, bot = false) {
     if (this.phase !== 'lobby') throw new Error('Game already started');
     if (this.players.has(id)) throw new Error('Player already in room');
@@ -37,6 +53,15 @@ export class Game {
   removePlayer(id) {
     if (this.phase !== 'lobby') throw new Error('Game already started');
     this.players.delete(id);
+  }
+
+  // Lobby only: the old host leaves and another player takes over.
+  passHost(id) {
+    if (this.phase !== 'lobby') throw new Error('Game already started');
+    if (!this.players.has(id) || id === this.hostId) throw new Error('Unknown player');
+    this.players.delete(this.hostId);
+    this.hostId = id;
+    this.settings.hostPlays = true; // "host only hosts" was the old host's choice
   }
 
   setConnected(id, connected) {
