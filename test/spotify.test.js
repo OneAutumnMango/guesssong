@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { SpotifyError, makePkce, authUrl, exchangeCode, fetchProfile, fetchPool } from '../src/spotify.js';
+import { SpotifyError, makePkce, authUrl, exchangeCode, refresh, fetchProfile, fetchPool } from '../src/spotify.js';
 
 const res = (status, body) => ({ ok: status >= 200 && status < 300, status, json: async () => body, text: async () => JSON.stringify(body) });
 const item = (id) => ({ track: { id, name: 'n' + id, artists: [{ name: 'a' + id }, { name: 'b' }] } });
@@ -23,9 +23,12 @@ test('authUrl', () => {
 
 test('exchangeCode', async () => {
   let call;
-  const f = async (url, opts) => { call = { url, opts }; return res(200, { access_token: 'tok' }); };
+  const f = async (url, opts) => { call = { url, opts }; return res(200, { access_token: 'tok', refresh_token: 'ref', expires_in: 3600 }); };
+  const before = Date.now();
   const t = await exchangeCode({ clientId: 'c', redirectUri: 'r', code: 'cd', verifier: 'v' }, f);
-  assert.equal(t, 'tok');
+  assert.equal(t.access, 'tok');
+  assert.equal(t.refresh, 'ref');
+  assert.ok(t.expiresAt >= before + 3600e3 && t.expiresAt <= Date.now() + 3600e3);
   assert.equal(call.url, 'https://accounts.spotify.com/api/token');
   assert.equal(call.opts.method, 'POST');
   const b = new URLSearchParams(call.opts.body);
@@ -107,4 +110,39 @@ test('fetchPool tolerates sparse data', async () => {
   assert.deepEqual(await fetchPool('t', 'recents', f), [{ id: '1', uri: 'spotify:track:1', title: 'n', artist: '' }]);
   const g = async (url) => (url.endsWith('limit=1') ? res(200, { total: 100 }) : res(200, {}));
   assert.deepEqual(await fetchPool('t', 'liked', g), []);
+});
+
+test('refresh asks with the refresh token and keeps it when none is returned', async () => {
+  let call;
+  const f = async (url, opts) => { call = { url, opts }; return res(200, { access_token: 'new', expires_in: 3600 }); };
+  const t = await refresh({ clientId: 'c', refreshToken: 'ref' }, f);
+  assert.deepEqual([t.access, t.refresh], ['new', 'ref']);
+  const b = new URLSearchParams(call.opts.body);
+  assert.deepEqual([b.get('grant_type'), b.get('refresh_token'), b.get('client_id')], ['refresh_token', 'ref', 'c']);
+  const rotated = await refresh({ clientId: 'c', refreshToken: 'ref' }, async () => res(200, { access_token: 'n2', refresh_token: 'ref2', expires_in: 1 }));
+  assert.equal(rotated.refresh, 'ref2');
+});
+
+// --- mix: an equal share of liked, top and recently played
+const mixFetch = (sizes, urls = []) => async (url) => {
+  urls.push(url);
+  const make = (p, n) => Array.from({ length: n }, (_, i) => item(p + i));
+  if (url.includes('/me/top/')) return res(200, { items: make('top', sizes.top).map((x) => x.track) });
+  if (url.includes('recently-played')) return res(200, { items: make('rec', sizes.rec) });
+  if (url.endsWith('limit=1')) return res(200, { total: sizes.liked, items: [] });
+  return res(200, { items: make('liked', sizes.liked).slice(Number(new URL(url).searchParams.get('offset'))).slice(0, 50) });
+};
+const count = (pool) => ['liked', 'top', 'rec'].map((p) => pool.filter((t) => t.id.startsWith(p)).length);
+
+test('fetchPool mix takes the same number from each source and honours the top settings', async () => {
+  const urls = [];
+  const pool = await fetchPool('t', 'mix', mixFetch({ liked: 200, top: 40, rec: 20 }, urls), Math.random, { topRange: 'long_term', topLimit: 25 });
+  assert.deepEqual(count(pool), [20, 20, 20]);
+  assert.ok(urls.some((u) => /time_range=long_term&limit=25$/.test(u)));
+});
+
+test('fetchPool mix skips an empty source and drops songs found twice', async () => {
+  assert.deepEqual(count(await fetchPool('t', 'mix', mixFetch({ liked: 0, top: 10, rec: 30 }))), [0, 10, 10]);
+  const same = async (url) => res(200, url.includes('/me/top/') ? { items: [item('x').track] } : url.endsWith('limit=1') ? { total: 1, items: [] } : { items: [item('x')] });
+  assert.equal((await fetchPool('t', 'mix', same)).length, 1);
 });

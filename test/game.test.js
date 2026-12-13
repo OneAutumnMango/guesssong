@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Game } from '../src/game.js';
+import { scoreFor } from '../src/logic.js';
 
 const tr = (p, i) => ({ id: `${p}${i}`, uri: `spotify:track:${p}${i}`, title: `${p}${i}`, artist: 'x' });
 const pool = (p, n = 50) => Array.from({ length: n }, (_, i) => tr(p, i));
@@ -141,9 +142,9 @@ test('round flow, scoring and rejections', () => {
   assert.equal(g.phase, 'reveal');
   const r = g.view('a').reveal;
   assert.equal(r.ownerId, ownerId);
-  assert.equal(r.deltas[guesser], 875);
+  assert.equal(r.deltas[guesser], 739);
   assert.equal(r.deltas[ownerId], 0);
-  assert.equal(g.view(guesser).players.find((p) => p.id === guesser).score, 875);
+  assert.equal(g.view(guesser).players.find((p) => p.id === guesser).score, 739);
 });
 
 test('late guess rejected; wrong guess scores 0', () => {
@@ -300,7 +301,7 @@ test('latency compensation accepts in-flight guesses and clamps', () => {
   assert.equal(g.guessProblem(guesser, 0), 'Time is up');
   assert.equal(g.guess(guesser, owner, 500), true);
   g.endRound();
-  assert.equal(g.view('a').reveal.deltas[guesser], Math.round(1000 - 500 * (19900 / 20000)));
+  assert.equal(g.view('a').reveal.deltas[guesser], scoreFor(true, 19900));
 
   ({ g, owner, guesser } = playing());
   clock = 21500;
@@ -341,7 +342,7 @@ test('round timing does not depend on the wall clock', async () => {
     Date.now = real;
   }
   const d = g.view(owner).reveal.deltas[guesser];
-  assert.ok(d >= 700 && d <= 800, `scored ${d}`); // about 200 of 400 ms elapsed
+  assert.ok(d >= 590 && d <= 670, `scored ${d}`); // about 200 of 400 ms elapsed
 });
 
 // streaks: display only
@@ -435,7 +436,7 @@ test('streak is in every player view and scoring is unchanged', () => {
   assert.equal(g.view(x).players.find((p) => p.id === x).streak, 0); // nothing leaks before endRound
   g.endRound();
   const d = g.view(x).reveal.deltas;
-  assert.equal(d[x], 875);
+  assert.equal(d[x], 739);
   assert.equal(d[y], 0);
   assert.equal(d[owner], 0);
   assert.equal(g.view(x).players.find((p) => p.id === x).streak, 1);
@@ -485,7 +486,7 @@ test('pause freezes remaining time and elapsed; resume excludes the paused time'
   assert.equal(g.view(guesser).round.paused, false);
   assert.equal(g.guess(guesser, owner), true); // at the same moment: elapsed 5000
   g.endRound();
-  assert.equal(g.view(owner).reveal.deltas[guesser], 875);
+  assert.equal(g.view(owner).reveal.deltas[guesser], 739);
 });
 
 test('a guess while paused is scored from the frozen time and paused time is not "Time is up"', () => {
@@ -496,7 +497,7 @@ test('a guess while paused is scored from the frozen time and paused time is not
   assert.equal(g.guessProblem(guesser), null);
   assert.equal(g.guess(guesser, owner), true);
   g.endRound();
-  assert.equal(g.view(owner).reveal.deltas[guesser], 875);
+  assert.equal(g.view(owner).reveal.deltas[guesser], 739);
   assert.equal(g.view(owner).round.paused, false); // ended while paused: state cleaned up
 });
 
@@ -520,7 +521,7 @@ test('several pause/resume cycles accumulate', () => {
   assert.equal(g.view(guesser).round.remainingMs, 13000);
   assert.equal(g.guess(guesser, owner), true); // elapsed 20000 - 13000 = 7000
   g.endRound();
-  assert.equal(g.view(owner).reveal.deltas[guesser], Math.round(1000 - 500 * (7000 / 20000)));
+  assert.equal(g.view(owner).reveal.deltas[guesser], scoreFor(true, 7000));
 });
 
 test('pause/resume errors and a new round starts unpaused', () => {
@@ -696,4 +697,10 @@ test('undoing a removal un-readies only that player', () => {
   assert.equal(g.setReady('b'), false, 'a must press Ready again');
   assert.equal(g.phase, 'review');
   assert.equal(g.setReady('a'), true);
+});
+
+test('mix is an accepted song source', () => {
+  const g = mk();
+  g.configure({ source: 'mix' });
+  assert.equal(g.view('a').settings.source, 'mix');
 });

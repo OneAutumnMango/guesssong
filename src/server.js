@@ -32,8 +32,8 @@ export function createServer({ clientId, publicUrl: rawPublicUrl, spotify = real
 
   const send = (ws, m) => { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)); };
 
-  // Tokens are dropped at start, so a lobby can hold players who must log in again. Never while a start is
-  // in flight: the callback stores no token then, and the client would redirect in a loop.
+  // Tokens are kept while the room lives, so this is only someone whose Spotify access stopped working.
+  // Not while a start is in flight: their token may be about to be replaced.
   const needsToken = (room, e) => room.game.phase === 'lobby' && !room.starting && !e.token;
 
   // Players a returned-to lobby is still waiting for: away, or not logged in again yet.
@@ -251,6 +251,12 @@ export function createServer({ clientId, publicUrl: rawPublicUrl, spotify = real
     broadcast(code, room);
   }
 
+  // A working access token for this player, refreshed if it is about to expire.
+  async function accessFor(e) {
+    if (e.token.expiresAt - Date.now() < 60000) e.token = await spotify.refresh({ clientId, refreshToken: e.token.refresh });
+    return e.token.access;
+  }
+
   async function doStart(code, room) {
     if (room.starting) throw new Error('Start already in progress');
     const waiting = waitingFor(room);
@@ -268,7 +274,14 @@ export function createServer({ clientId, publicUrl: rawPublicUrl, spotify = real
       };
       const results = await Promise.allSettled(fetchIds.map((id) => {
         const e = [...room.players.values()].find((x) => x.id === id);
-        return withTimeout(Promise.resolve().then(() => spotify.fetchPool(e?.token, game.settings.source, undefined, undefined, game.settings)));
+        return withTimeout((async () => {
+          try {
+            return await spotify.fetchPool(e?.token && await accessFor(e), game.settings.source, undefined, undefined, game.settings);
+          } catch (err) { // access revoked or expired for good: forget it, so they are asked to log in again
+            if (e && (err?.status === 401 || (err?.status === 400 && /invalid_grant/.test(err.message)))) e.token = null;
+            throw err;
+          }
+        })());
       }));
       const pools = {};
       let hostPool;
@@ -291,10 +304,9 @@ export function createServer({ clientId, publicUrl: rawPublicUrl, spotify = real
       game.start(pools);
       for (const b of room.bots) game.setReady(b);
       recheck(room);
-      for (const p of room.players.values()) p.token = null; // tokens never outlive a successful start
     } finally {
       room.starting = false;
-      // a failed start can leave someone who logged in again meanwhile without a token: tell them
+      // tell anyone whose access stopped working during this start
       if ([...room.players.values()].some((e) => needsToken(room, e))) broadcast(code, room);
     }
   }
@@ -482,7 +494,7 @@ export function createServer({ clientId, publicUrl: rawPublicUrl, spotify = real
     let token, profile;
     try {
       token = await spotify.exchangeCode({ clientId, redirectUri, code, verifier: p.verifier });
-      profile = await spotify.fetchProfile(token);
+      profile = await spotify.fetchProfile(token.access);
     } catch (e) {
       if (e instanceof SpotifyError && e.status === 403) return page(res, 403, "Your Spotify account isn't on the allowlist; ask the host to add it.");
       return page(res, 502, 'Spotify login failed. Please try again.');
@@ -503,8 +515,7 @@ export function createServer({ clientId, publicUrl: rawPublicUrl, spotify = real
     if (existing) { // same Spotify account logging in again: rotate its key
       room.players.delete(existing[0]);
       existing[1].socket?.close(1000);
-      const keep = room.game.phase === 'lobby' && !room.starting; // never store a token once start began
-      room.players.set(key, { id: profile.id, token: keep ? token : null, socket: null });
+      room.players.set(key, { id: profile.id, token, socket: null });
       room.game.setConnected(profile.id, false);
       recheck(room); // the old socket's close handler returns early (its key is gone)
       broadcast(roomCode, room);

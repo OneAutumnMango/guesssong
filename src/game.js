@@ -74,7 +74,7 @@ export class Game {
   configure(s) {
     if (this.phase !== 'lobby') throw new Error('Settings are locked');
     const ok = {
-      source: (v) => v === 'top' || v === 'recents' || v === 'liked',
+      source: (v) => v === 'top' || v === 'recents' || v === 'liked' || v === 'mix',
       topRange: (v) => ['short_term', 'medium_term', 'long_term'].includes(v),
       topLimit: (v) => v === 10 || v === 25 || v === 50,
       perPerson: (v) => Number.isInteger(v) && v >= 1 && v <= 25,

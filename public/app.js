@@ -365,12 +365,13 @@
     note.textContent = b.disabled ? 'Waiting for ' + waiting().map(nameOf).join(', ') + ' to get back…' : '';
   }
 
-  const RANGES = { short_term: 'last 4 weeks', medium_term: 'last 6 months', long_term: 'all time' };
+  const RANGES = { short_term: 'last 4 weeks', medium_term: 'last 6 months', long_term: 'last 12 months' };
   const bufMax = (p) => (Number.isInteger(p) && p >= 1 ? Math.min(20, p - 1) : 20);
+  const usesTop = (source) => source === 'top' || source === 'mix';
   const settingsRows = () => {
     const s = view.settings;
     const rows = [
-      ['Songs from', s.source === 'top' ? 'Top ' + s.topLimit + ' tracks, ' + RANGES[s.topRange] : s.source === 'liked' ? 'Liked songs' : 'Recently played'],
+      ['Songs from', s.source === 'top' ? 'Top ' + s.topLimit + ' tracks, ' + RANGES[s.topRange] : s.source === 'liked' ? 'Liked songs' : s.source === 'mix' ? 'Liked, recent and top ' + s.topLimit + ' (' + RANGES[s.topRange] + ')' : 'Recently played'],
       ['Songs each', s.perPerson],
       ['Removals each', s.buffer],
       ['Rounds', s.rounds || 'All songs'],
@@ -395,7 +396,7 @@
     }
     if (isHost()) {
       const s = view.settings;
-      const source = el('select', { id: 'f-source' }, el('option', { value: 'top', text: 'Top tracks' }), el('option', { value: 'recents', text: 'Recently played' }), el('option', { value: 'liked', text: 'Liked songs' }));
+      const source = el('select', { id: 'f-source' }, el('option', { value: 'top', text: 'Top tracks' }), el('option', { value: 'recents', text: 'Recently played' }), el('option', { value: 'liked', text: 'Liked songs' }), el('option', { value: 'mix', text: 'Mix (liked, top and recent)' }));
       source.value = s.source;
       const opts = (o, fmt) => Object.keys(o).map((v) => el('option', { value: v, text: fmt(v) }));
       const range = el('select', { id: 'f-range' }, ...opts(RANGES, (v) => RANGES[v]));
@@ -403,8 +404,8 @@
       const lim = el('select', { id: 'f-toplimit' }, ...[10, 25, 50].map((n) => el('option', { value: String(n), text: 'Top ' + n })));
       lim.value = String(s.topLimit);
       const topRow = el('div', { id: 'top-opts' }, el('label', { htmlFor: 'f-range', text: 'Time range' }), range, el('label', { htmlFor: 'f-toplimit', text: 'Pull from' }), lim);
-      topRow.hidden = s.source !== 'top';
-      source.addEventListener('change', () => { topRow.hidden = source.value !== 'top'; });
+      topRow.hidden = !usesTop(s.source);
+      source.addEventListener('change', () => { topRow.hidden = !usesTop(source.value); });
       const per = el('input', { id: 'f-per', type: 'number', min: 1, max: 25, step: 1, required: true, value: s.perPerson });
       const buffer = el('input', { id: 'f-buffer', type: 'number', min: 0, max: bufMax(s.perPerson), step: 1, required: true, value: s.buffer });
       const rounds = el('input', { id: 'f-rounds', type: 'number', min: 0, max: 200, step: 1, placeholder: 'All', value: s.rounds || '' });

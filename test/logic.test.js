@@ -4,7 +4,8 @@ import { scoreFor, perPlayerCount, pickTracks } from '../src/logic.js';
 
 test('scoreFor', () => {
   assert.equal(scoreFor(true, 0), 1000);
-  assert.equal(scoreFor(true, 10000), 750);
+  // fast falloff at first, then slower: the table the owner picked
+  assert.deepEqual([1000, 2000, 3000, 5000, 7000, 10000, 15000].map((ms) => scoreFor(true, ms)), [915, 855, 809, 739, 686, 626, 554]);
   assert.equal(scoreFor(true, 20000), 500);
   assert.equal(scoreFor(true, 99999), 500);
   assert.equal(scoreFor(false, 0), 0);

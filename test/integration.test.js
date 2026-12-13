@@ -15,7 +15,7 @@ import { joinUrl, qrSvg } from '../src/qr.js';
 const spotify = {
   exchangeCode: async ({ code }) => {
     if (code === 'bad') throw new SpotifyError(403, 'nope');
-    return 'tok-' + code;
+    return { access: 'tok-' + code, refresh: 'ref-' + code, expiresAt: Date.now() + 3600e3 };
   },
   fetchProfile: async (token) => ({ id: token.slice(4), name: token.slice(4) }),
   fetchPool: async (token) =>
@@ -241,7 +241,7 @@ test('bad upgrade URL does not crash the server', async () => {
   }
 });
 
-test('key rotation after start stores no token', async () => {
+test('logging in again after start keeps the new token', async () => {
   const t = await boot();
   try {
     const h = await t.login('new', 'H');
@@ -255,13 +255,13 @@ test('key rotation after start stores no token', async () => {
     assert.equal(r.status, 302);
     const players = [...t.server.rooms.get(code).players.values()];
     assert.equal(players.length, 2);
-    for (const p of players) assert.equal(p.token, null);
+    for (const p of players) assert.ok(p.token);
   } finally {
     await t.close();
   }
 });
 
-test('key rotation during start stores no token', async () => {
+test('logging in again during start keeps the new token', async () => {
   let release;
   const gate = new Promise((r) => { release = r; });
   const sp = { ...spotify, fetchPool: async (token, src) => { if (token === 'tok-H') await gate; return spotify.fetchPool(token, src); } };
@@ -278,7 +278,7 @@ test('key rotation during start stores no token', async () => {
     assert.equal((await t.callback('J', state)).status, 302); // rotation while start awaits pools
     release();
     await hc.phase('review');
-    for (const p of room.players.values()) assert.equal(p.token, null);
+    for (const p of room.players.values()) assert.ok(p.token);
   } finally {
     release();
     await t.close();
@@ -330,7 +330,7 @@ test('client websocket path matches the server', async () => {
   }
 });
 
-test('rejoin a started game by room code; strangers are refused; no token kept', async () => {
+test('rejoin a started game by room code; strangers are refused', async () => {
   const t = await boot();
   try {
     const { hc, code } = await pair(t);
@@ -343,7 +343,6 @@ test('rejoin a started game by room code; strangers are refused; no token kept',
     const stranger = await t.login(code, 'S');
     assert.equal(stranger.res.status, 403);
     assert.match(await stranger.res.text(), /already started/);
-    for (const p of t.server.rooms.get(code).players.values()) assert.equal(p.token, null);
   } finally {
     await t.close();
   }
@@ -922,7 +921,7 @@ test('guesser who connects after Play still gets the fixed grace', async () => {
     jw.send(JSON.stringify({ type: 'guess', playerId: 'H' }));
     const rev = await kc.until((m) => m.type === 'state' && m.view.phase === 'reveal' && m.view.reveal.ownerId === 'H'); // skip reveals of earlier rounds
     assert.ok(!jw.msgs.some((m) => m.type === 'error'), JSON.stringify(jw.msgs.filter((m) => m.type === 'error')));
-    assert.ok(rev.view.reveal.deltas.J >= 520 && rev.view.reveal.deltas.J <= 600, `J scored ${rev.view.reveal.deltas.J}`); // about 700 of 800 ms compensated
+    assert.ok(rev.view.reveal.deltas.J >= 505 && rev.view.reveal.deltas.J <= 560, `J scored ${rev.view.reveal.deltas.J}`); // about 700 of 800 ms compensated
   } finally {
     await t.close();
   }
@@ -951,8 +950,8 @@ test('high-rtt guess inside the grace window is accepted and scored from compens
     jw.send(JSON.stringify({ type: 'guess', playerId: 'H' }));
     const rev = await hc.phase('reveal');
     assert.ok(!jw.msgs.some((m) => m.type === 'error'), JSON.stringify(jw.msgs));
-    const d = rev.view.reveal.deltas.J; // about 500 ms compensated of 600 -> about 583
-    assert.ok(d >= 540 && d <= 610, `J scored ${d}`);
+    const d = rev.view.reveal.deltas.J; // about 500 ms compensated of 600 -> about 534
+    assert.ok(d >= 510 && d <= 560, `J scored ${d}`);
   } finally {
     await t.close();
   }
@@ -1113,13 +1112,14 @@ test('toLobby: host only, refused in the lobby; keeps code, host and settings an
     await hc.phase('review');
     jc.send({ type: 'toLobby' });
     await errMsg(jc, /host/i);
+    forgetTokens(t, code);
     hc.send({ type: 'toLobby' });
     const hv = (await hc.phase('lobby')).view;
     const jv = (await jc.phase('lobby')).view;
     assert.deepEqual([hv.code, hv.hostId, hv.settings.perPerson], [code, 'H', 2]);
     assert.deepEqual([hv.needsToken, jv.needsToken], [true, true]);
     assert.deepEqual([hv.waiting, hv.loggingIn], [['H', 'J'], ['H', 'J']]);
-    assert.doesNotMatch(JSON.stringify([hv, jv]), new RegExp(`tok-|${h.key}`));
+    assert.doesNotMatch(JSON.stringify([hv, jv]), new RegExp(`tok-|ref-|${h.key}`));
     hc.send({ type: 'start' });
     await errMsg(hc, /waiting for: H, J/i);
 
@@ -1218,6 +1218,7 @@ test('after toLobby, a player still away after the delay is removed; others and 
     await k.phase('lobby');
     hc.send({ type: 'start' });
     await hc.phase('review');
+    forgetTokens(t, code);
     hc.send({ type: 'toLobby' });
     await hc.phase('lobby');
     // everyone leaves for /login; only J comes back
@@ -1278,35 +1279,17 @@ test('first lobby: nobody is removed for being away', async () => {
   }
 });
 
-test('a token lost during a failed start is asked for again, but not while starting', async () => {
-  let release;
-  const gate = new Promise((r) => { release = r; });
-  const sp = { ...spotify, fetchPool: async (token) => { if (token === 'tok-H') { await gate; return []; } return spotify.fetchPool(token); } };
-  const t = await boot(300, { spotify: sp });
-  try {
-    const { hc, code } = await pair(t);
-    const oauth = await t.loginState(code);
-    hc.send({ type: 'start' });
-    await t.waitStarting(t.server.rooms.get(code));
-    const res = await t.callback('J', oauth);
-    const j2 = await t.connect(res.headers.get('location').split('key=')[1]);
-    assert.equal((await j2.phase('lobby')).view.needsToken, false); // no redirect loop during the start
-    release();
-    await state(j2, (v) => v.needsToken);
-    await errMsg(hc, /Could not load songs|no songs/);
-  } finally {
-    release();
-    await t.close();
-  }
-});
+// what a lost Spotify grant looks like: the player must log in again
+const forgetTokens = (t, code) => { for (const e of t.server.rooms.get(code).players.values()) e.token = null; };
 
-// a returned-to lobby with H (host), J and K, none of them logged in again yet
+// a returned-to lobby with H (host), J and K, who have all lost Spotify access
 async function returned(t) {
   const p = await pair(t);
   p.kc = await t.connect((await t.login(p.code, 'K')).key);
   await p.kc.phase('lobby');
   p.hc.send({ type: 'start' });
   await p.hc.phase('review');
+  forgetTokens(t, p.code);
   p.hc.send({ type: 'toLobby' });
   await p.hc.phase('lobby');
   p.room = t.server.rooms.get(p.code);
@@ -1342,7 +1325,7 @@ test('a logged-in player who goes away again stops blocking Start after the dela
   }
 });
 
-test('a host away without a token hands over to the first connected player after 4x the delay', async () => {
+test('a host who lost Spotify access and is away hands over to the first connected player after 4x the delay', async () => {
   const t = await boot(300, { opts: { returnDropMs: 100 } });
   try {
     const { h, hc, code, room } = await returned(t);
@@ -1607,4 +1590,69 @@ test('home page offers the TV screen', () => {
   const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
   assert.match(html, /Use as TV screen/);
   assert.match(html, /play\.html#screen=/);
+});
+
+// --- staying logged in between games
+const loggedIn = (c) => c.until((m) => m.type === 'state' && m.view.phase === 'lobby');
+
+test('New game starts again without anyone logging in', async () => {
+  const t = await boot();
+  try {
+    const { hc, jc } = await pair(t);
+    hc.send({ type: 'start' });
+    await hc.phase('review');
+    hc.send({ type: 'toLobby' });
+    const v = (await loggedIn(jc)).view;
+    assert.equal(v.needsToken, false);
+    assert.deepEqual(v.loggingIn, []);
+    hc.send({ type: 'start' });
+    await hc.phase('review');
+  } finally {
+    await t.close();
+  }
+});
+
+test('an expired token is refreshed before songs are loaded', async () => {
+  const used = [], refreshed = [];
+  const sp = {
+    ...spotify,
+    exchangeCode: async ({ code }) => ({ access: 'tok-' + code, refresh: 'ref-' + code, expiresAt: Date.now() + 1000 }),
+    refresh: async ({ clientId, refreshToken }) => {
+      refreshed.push([clientId, refreshToken]);
+      return { access: 'tok-new' + refreshToken.slice(4), refresh: refreshToken, expiresAt: Date.now() + 3600e3 };
+    },
+    fetchPool: async (token) => { used.push(token); return spotify.fetchPool(token); },
+  };
+  const t = await boot(300, { spotify: sp });
+  try {
+    const { hc } = await pair(t);
+    hc.send({ type: 'start' });
+    await hc.phase('review');
+    assert.deepEqual(refreshed.sort(), [['cid', 'ref-H'], ['cid', 'ref-J']]);
+    assert.deepEqual(used.sort(), ['tok-newH', 'tok-newJ']);
+    hc.send({ type: 'toLobby' });
+    await loggedIn(hc);
+    hc.send({ type: 'start' });
+    await hc.phase('review');
+    assert.equal(refreshed.length, 2, 'a fresh token is reused');
+  } finally {
+    await t.close();
+  }
+});
+
+test('access taken away: that player alone is sent to log in again', async () => {
+  let revoked = false;
+  const sp = { ...spotify, fetchPool: async (token) => { if (revoked && token === 'tok-J') throw new SpotifyError(401, 'revoked'); return spotify.fetchPool(token); } };
+  const t = await boot(300, { spotify: sp });
+  try {
+    const { hc, jc } = await pair(t);
+    revoked = true;
+    hc.send({ type: 'start' });
+    assert.match((await hc.err()).message, /Could not load songs for J/);
+    await jc.until((m) => m.type === 'state' && m.view.needsToken);
+    const tokens = Object.fromEntries([...t.server.rooms.values().next().value.players.values()].map((e) => [e.id, !!e.token]));
+    assert.deepEqual(tokens, { H: true, J: false });
+  } finally {
+    await t.close();
+  }
 });

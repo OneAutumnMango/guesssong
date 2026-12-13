@@ -1,5 +1,6 @@
+// 1000 down to 500, logarithmic: points drop fast at first and slowly near the deadline
 export const scoreFor = (correct, elapsedMs, durationMs = 20000) =>
-  correct ? Math.round(1000 - 500 * Math.min(Math.max(0, elapsedMs) / durationMs, 1)) : 0;
+  correct ? Math.round(1000 - (500 * Math.log1p(10 * Math.min(Math.max(0, elapsedMs) / durationMs, 1))) / Math.log(11)) : 0;
 
 export const perPlayerCount = (perPerson, poolSizes) => Math.min(perPerson, ...poolSizes);
 
