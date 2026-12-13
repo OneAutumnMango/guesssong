@@ -1730,10 +1730,15 @@ async function onMockedClock(run) {
   mock.timers.enable({ apis: ['setInterval', 'Date'], now: 1_000_000 });
   try {
     const t = await boot(300, { opts: { pingMs: 86_400_000 } });
+    // close() resolves before the server's close handlers have run; a late clearInterval would hand a stale
+    // handle to the next test's mock clock and silently remove its sweeper
+    const closed = [];
+    t.server.on('upgrade', (_, s) => closed.push(new Promise((r) => s.once('close', () => setImmediate(r)))));
     try {
       await run(t);
     } finally {
       await t.close();
+      await Promise.all(closed);
     }
   } finally {
     mock.timers.reset();
@@ -1753,8 +1758,10 @@ test('an abandoned room is swept after 30 minutes', () => onMockedClock(async (t
 }));
 
 test('a room with a connected player is never swept', () => onMockedClock(async (t) => {
-  const { jc } = await pair(t);
+  const { jc, code } = await pair(t);
+  const { game } = t.server.rooms.get(code);
   jc.ws.terminate(); // the host stays
+  await waitFor(() => !game.players.get('J').connected);
   mock.timers.tick(31 * 60_000);
   assert.equal(t.server.rooms.size, 1);
 }));
