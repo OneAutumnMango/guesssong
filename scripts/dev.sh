@@ -7,4 +7,5 @@ if [ -f ./.env ]; then source <(tr -d '\r' < ./.env); fi # tr tolerates CRLF fil
 set +a
 export PUBLIC_URL="http://127.0.0.1:${PORT:-3000}"
 export DEV_MODE=1
+export APP_VERSION="$(git describe --tags --always --dirty 2>/dev/null || echo dev)"
 exec node src/server.js

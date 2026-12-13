@@ -16,7 +16,7 @@ export class Game {
     this.round = 0;
     this.queue = [];
     this.tracks = {}; // review: playerId -> Track[]
-    this.removals = {};
+    this.removals = {}; // review: playerId -> Set of track ids marked for removal (undoable)
     this.effBuffer = 0; // removals allowed after capping to the pool
     this.keep = 0; // songs every participant ends with
     this.ready = new Set();
@@ -24,6 +24,8 @@ export class Game {
     this.roundStart = null;
     this.pausedAt = null; // monotonic moment the round clock was paused, or null
     this.deltas = {};
+    this.used = new Map(); // track id -> last game it was dealt in; survives reset so a new game avoids repeats
+    this.games = 0;
   }
 
   // Back to the lobby: players and settings stay, everything about the game just played is dropped.
@@ -106,14 +108,14 @@ export class Game {
       own[id] = pools[id];
     }
     const per = perPlayerCount(this.settings.perPerson, ids.map((id) => own[id].length));
-    const picked = pickTracks(own, per, this.rng);
+    const picked = pickTracks(own, per, this.rng, this.used);
     for (const id of ids) {
       if (!picked[id].length) throw new Error(`${this.players.get(id).name} has no songs`);
     }
     const least = Math.min(...ids.map((id) => picked[id].length)); // de-duplication can leave lists uneven
     for (const id of ids) {
       picked[id] = picked[id].slice(0, least);
-      this.removals[id] = 0;
+      this.removals[id] = new Set();
     }
     this.effBuffer = Math.min(this.settings.buffer, least - 1);
     this.keep = least - this.effBuffer; // everyone ends with exactly this many songs
@@ -121,20 +123,32 @@ export class Game {
     if (this.settings.rounds > max) {
       throw new Error(`Too many rounds: ${ids.length} players x ${this.keep} songs each allows at most ${max}`);
     }
+    this.games++;
+    for (const id of ids) for (const t of picked[id]) this.used.set(t.id, this.games);
     this.tracks = picked;
     this.phase = 'review';
   }
 
-  removeTrack(playerId, trackId) {
+  #reviewList(playerId) {
     if (this.phase !== 'review') throw new Error('Not in review');
     const mine = this.tracks[playerId];
     if (!mine) throw new Error('Not a participant');
-    if (this.removals[playerId] >= this.effBuffer) throw new Error('No removals left');
-    const i = mine.findIndex((t) => t.id === trackId);
-    if (i < 0) throw new Error('Unknown track');
-    if (mine.length <= 1) throw new Error('Keep at least one song');
-    mine.splice(i, 1);
-    this.removals[playerId]++;
+    return mine;
+  }
+
+  removeTrack(playerId, trackId) {
+    const mine = this.#reviewList(playerId);
+    const removed = this.removals[playerId];
+    if (removed.has(trackId)) throw new Error('Song already removed');
+    if (removed.size >= this.effBuffer) throw new Error('No removals left');
+    if (!mine.some((t) => t.id === trackId)) throw new Error('Unknown track');
+    removed.add(trackId);
+  }
+
+  restoreTrack(playerId, trackId) {
+    this.#reviewList(playerId);
+    if (!this.removals[playerId].delete(trackId)) throw new Error('That song is not removed');
+    this.ready.delete(playerId); // their list changed, so they confirm it again
   }
 
   setReady(playerId) {
@@ -150,8 +164,8 @@ export class Game {
     if (!ids.every((id) => this.ready.has(id) || !this.players.get(id).connected)) return false;
     const humans = ids.filter((id) => !this.players.get(id).bot); // test players must not start review on their own
     if (!(humans.length ? humans : ids).some((id) => this.ready.has(id) && this.players.get(id).connected)) return false;
-    for (const id of this.participants()) { // mandatory removals: drop random extras down to `keep`
-      const mine = this.tracks[id];
+    for (const id of this.participants()) { // drop the marked songs, then random extras down to `keep`
+      const mine = this.tracks[id] = this.tracks[id].filter((t) => !this.removals[id].has(t.id));
       while (mine.length > this.keep) mine.splice(Math.floor(this.rng() * mine.length), 1);
     }
     const q = Object.entries(this.tracks).flatMap(([ownerId, ts]) => ts.map((track) => ({ ownerId, track })));
@@ -264,8 +278,9 @@ export class Game {
       players: [...this.players.values()].map((p) => ({ ...p, ready: this.ready.has(p.id) })),
     };
     if (this.phase === 'review' && this.tracks[playerId]) {
-      v.myTracks = this.tracks[playerId];
-      v.removalsLeft = this.effBuffer - this.removals[playerId];
+      const removed = this.removals[playerId];
+      v.myTracks = this.tracks[playerId].map((t) => (removed.has(t.id) ? { ...t, removed: true } : t));
+      v.removalsLeft = this.effBuffer - removed.size;
       v.keep = this.keep;
     }
     if (['between', 'playing', 'reveal'].includes(this.phase)) {

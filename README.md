@@ -19,8 +19,13 @@ Faster correct guesses score more. Works in PC and mobile browsers, one device p
 | `PUBLIC_URL` | yes | | Public https URL, e.g. `https://guesssong.example.com`. Also what the QR code and join link use, so it must be an address the players' phones can reach |
 | `PORT` | no | `3000` | Port to listen on |
 | `DEV_MODE` | no | unset | `1` enables test players. Local only (127.0.0.1 / localhost); never set it in Docker |
+| `APP_VERSION` | no | `dev` | Version shown in the page footer. Release images set it from the git tag |
 
 The server exits with an error if the first two are missing.
+
+## Playing on a TV
+
+Plug a laptop into the TV, open the game site on it, enter the room code and choose **Use as TV screen**. It connects straight away (anyone who knows the room code can do this). The laptop then shows the game and plays the music, and the host controls it from the phone. It needs no Spotify login: without one, Spotify plays 30-second previews; log in at open.spotify.com on the laptop for full tracks.
 
 ## Run locally
 

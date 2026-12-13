@@ -18,12 +18,12 @@ const STATE_TTL = 10 * 60 * 1000;
 const ABANDON_TTL = 30 * 60 * 1000;
 const LETTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json' };
-const HOST_ONLY = new Set(['settings', 'start', 'play', 'next', 'addBot', 'removeBot', 'pause', 'resume', 'reveal', 'toLobby']);
+const HOST_ONLY = new Set(['settings', 'start', 'play', 'next', 'addBot', 'removeBot', 'pause', 'resume', 'reveal', 'toLobby', 'screenRemove', 'audio']);
 const defaultPublic = fileURLToPath(new URL('../public', import.meta.url));
 
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
-export function createServer({ clientId, publicUrl: rawPublicUrl, spotify = realSpotify, durationMs = 20000, publicDir = defaultPublic, fetchTimeoutMs = 15000, pingMs = 30000, devMode = false, botDelayMs = [2000, 15000], returnDropMs = 30000 }) {
+export function createServer({ clientId, publicUrl: rawPublicUrl, spotify = realSpotify, durationMs = 20000, publicDir = defaultPublic, fetchTimeoutMs = 15000, pingMs = 30000, devMode = false, botDelayMs = [2000, 15000], returnDropMs = 30000, version = 'dev' }) {
   const pending = new Map(); // state -> { verifier, room, createdAt }
   const rooms = new Map(); // code -> { game, players: Map<key,{id,token,socket}>, bots: ids, botTimers: Set, botN, timer, starting, emptySince, returned, drops, idle }
   const publicUrl = rawPublicUrl.replace(/\/$/, '');
@@ -58,14 +58,24 @@ export function createServer({ clientId, publicUrl: rawPublicUrl, spotify = real
     }
   }
 
+  // The TV screen is not a player: it holds no Spotify token, sees only the public view, and plays the audio.
+  const screenOn = (room) => !!room.screen; // its socket, or null
+
+  function screenView(code, room) {
+    const { game } = room;
+    const track = ['between', 'playing', 'reveal'].includes(game.phase) ? game.queue[game.round].track : null;
+    return { ...game.view(null), code, joinUrl: joinUrl(publicUrl, code), screen: true, ...(track && { nextUri: track.uri }) };
+  }
+
   function broadcast(code, room) {
     syncDrops(code, room);
     syncIdle(code, room);
     const waiting = waitingFor(room);
     const loggingIn = waiting.filter((id) => [...room.players.values()].some((e) => e.id === id && !e.token));
     for (const p of room.players.values()) {
-      if (p.socket) send(p.socket, { type: 'state', view: { ...room.game.view(p.id), code, joinUrl: joinUrl(publicUrl, code), needsToken: needsToken(room, p), waiting, loggingIn, ...(devMode && { dev: true }) } });
+      if (p.socket) send(p.socket, { type: 'state', view: { ...room.game.view(p.id), code, joinUrl: joinUrl(publicUrl, code), needsToken: needsToken(room, p), waiting, loggingIn, hasScreen: screenOn(room), ...(devMode && { dev: true }) } });
     }
+    if (screenOn(room)) send(room.screen, { type: 'state', view: screenView(code, room) });
   }
 
   function clearDrops(room) {
@@ -197,6 +207,50 @@ export function createServer({ clientId, publicUrl: rawPublicUrl, spotify = real
     broadcast(code, room);
   }
 
+  function startRound(code, room) {
+    const { game } = room;
+    game.beginRound();
+    scheduleBots(code, room);
+    for (const e of room.players.values()) if (e.socket) sendPing(e.socket); // fresh RTT sample for the round
+    if (game.settings.timer) room.timer = setTimeout(() => finishRound(code, room), durationMs + graceFor(room));
+  }
+
+  function pauseRound(room) {
+    room.game.pauseRound();
+    clearTimeout(room.timer);
+  }
+
+  function resumeRound(code, room) {
+    const left = room.game.resumeRound();
+    room.timer = setTimeout(() => finishRound(code, room), left + graceFor(room));
+  }
+
+  // The host's phone drives the screen's player. In a timed round the clock follows the music.
+  function screenAudio(code, room, cmd) {
+    const { game } = room;
+    if (!['pause', 'resume'].includes(cmd)) throw new Error('Unknown audio command');
+    if (!screenOn(room)) throw new Error('No TV screen connected');
+    if (game.phase !== 'playing') throw new Error('Not playing');
+    if (game.settings.timer) {
+      if (cmd === 'pause' && game.pausedAt === null) pauseRound(room);
+      else if (cmd === 'resume' && game.pausedAt !== null) resumeRound(code, room);
+    }
+    send(room.screen, { type: 'audio', cmd });
+  }
+
+  // Anyone with the room code may be the screen (friends only, by the owner's choice). The newest one wins.
+  function joinScreen(ws, roomCode) {
+    const code = typeof roomCode === 'string' ? roomCode.toUpperCase() : '';
+    const room = rooms.get(code);
+    if (!room) throw new Error('That room does not exist.');
+    const old = room.screen;
+    room.screen = ws;
+    ws.ctx = { code, room, screen: true };
+    old?.close(1000);
+    sendPing(ws);
+    broadcast(code, room);
+  }
+
   async function doStart(code, room) {
     if (room.starting) throw new Error('Start already in progress');
     const waiting = waitingFor(room);
@@ -252,6 +306,10 @@ export function createServer({ clientId, publicUrl: rawPublicUrl, spotify = real
       return send(ws, { type: 'error', message: 'Bad message' });
     }
     try {
+      if (m.type === 'screen') {
+        if (ws.ctx) throw new Error('Already connected');
+        return joinScreen(ws, m.code);
+      }
       if (m.type === 'hello') {
         if (typeof m.key !== 'string') throw new Error('Bad key');
         for (const [code, room] of rooms) {
@@ -274,6 +332,11 @@ export function createServer({ clientId, publicUrl: rawPublicUrl, spotify = real
       if (!ctx) throw new Error('Say hello first');
       const { code, room } = ctx;
       const { game } = room;
+      if (ctx.screen) { // all a screen may do: report that the music has started
+        if (m.type !== 'play' || room.screen !== ws) throw new Error('A screen cannot do that');
+        startRound(code, room);
+        return broadcast(code, room);
+      }
       const me = room.players.get(ctx.key).id;
       if (HOST_ONLY.has(m.type) && me !== game.hostId) throw new Error('Only the host can do that');
       switch (m.type) {
@@ -305,22 +368,30 @@ export function createServer({ clientId, publicUrl: rawPublicUrl, spotify = real
           if (typeof m.trackId !== 'string') throw new Error('Bad trackId');
           game.removeTrack(me, m.trackId);
           break;
+        case 'restore':
+          if (typeof m.trackId !== 'string') throw new Error('Bad trackId');
+          game.restoreTrack(me, m.trackId);
+          break;
         case 'ready':
           game.setReady(me);
           break;
         case 'play':
-          game.beginRound();
-          scheduleBots(code, room);
-          for (const e of room.players.values()) if (e.socket) sendPing(e.socket); // fresh RTT sample for the round
-          if (game.settings.timer) room.timer = setTimeout(() => finishRound(code, room), durationMs + graceFor(room));
+          if (screenOn(room) && game.phase === 'between') return send(room.screen, { type: 'audio', cmd: 'play' });
+          startRound(code, room);
           break;
         case 'pause':
-          game.pauseRound();
-          clearTimeout(room.timer);
+          pauseRound(room);
           break;
-        case 'resume': {
-          const left = game.resumeRound();
-          room.timer = setTimeout(() => finishRound(code, room), left + graceFor(room));
+        case 'resume':
+          resumeRound(code, room);
+          break;
+        case 'audio':
+          screenAudio(code, room, m.cmd);
+          break;
+        case 'screenRemove': {
+          const old = room.screen;
+          room.screen = null;
+          old?.close(1000);
           break;
         }
         case 'reveal':
@@ -365,6 +436,12 @@ export function createServer({ clientId, publicUrl: rawPublicUrl, spotify = real
     ws.on('close', () => {
       clearInterval(ping);
       const c = ws.ctx;
+      if (c?.screen) {
+        if (c.room.screen !== ws) return; // replaced or removed
+        c.room.screen = null;
+        if (rooms.get(c.code) === c.room) broadcast(c.code, c.room);
+        return;
+      }
       const p = c?.room.players.get(c.key);
       if (!p || p.socket !== ws) return; // replaced by a reconnect
       p.socket = null;
@@ -415,7 +492,7 @@ export function createServer({ clientId, publicUrl: rawPublicUrl, spotify = real
     if (roomCode === 'new') {
       if (rooms.size >= MAX_ROOMS) return page(res, 503, 'The server is full right now. Try again later.');
       do { roomCode = Array.from({ length: 4 }, () => LETTERS[randomInt(LETTERS.length)]).join(''); } while (rooms.has(roomCode));
-      room = { game: new Game({ durationMs }), players: new Map(), bots: [], botTimers: new Set(), botN: 0, timer: null, starting: false, emptySince: Date.now(), returned: false, drops: new Map(), idle: new Map() };
+      room = { game: new Game({ durationMs }), players: new Map(), bots: [], botTimers: new Set(), botN: 0, timer: null, starting: false, emptySince: Date.now(), returned: false, drops: new Map(), idle: new Map(), screen: null };
       rooms.set(roomCode, room);
     } else {
       room = rooms.get(roomCode);
@@ -466,7 +543,8 @@ export function createServer({ clientId, publicUrl: rawPublicUrl, spotify = real
     const file = resolve(root, '.' + path);
     if (file !== root && !file.startsWith(root + sep)) return page(res, 404, 'Not found');
     try {
-      const body = await readFile(file);
+      let body = await readFile(file);
+      if (extname(file) === '.html') body = body.toString().replaceAll('{{version}}', () => esc(version));
       res.writeHead(200, { 'Content-Type': TYPES[extname(file)] ?? 'application/octet-stream', 'X-Content-Type-Options': 'nosniff' });
       res.end(body);
     } catch {
@@ -497,7 +575,7 @@ export function createServer({ clientId, publicUrl: rawPublicUrl, spotify = real
     const now = Date.now();
     for (const [s, p] of pending) if (now - p.createdAt > STATE_TTL) pending.delete(s);
     for (const [code, r] of rooms) {
-      if (r.emptySince && now - r.emptySince > ABANDON_TTL) { clearTimeout(r.timer); clearBots(r); clearDrops(r); rooms.delete(code); }
+      if (r.emptySince && now - r.emptySince > ABANDON_TTL) { r.screen?.close(1000); clearTimeout(r.timer); clearBots(r); clearDrops(r); rooms.delete(code); }
     }
   }, 60000);
   sweep.unref();
@@ -525,6 +603,6 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     }
     console.error('DEV MODE ON: test players enabled, never run this in production');
   }
-  const server = createServer({ clientId: SPOTIFY_CLIENT_ID, publicUrl: PUBLIC_URL.replace(/\/$/, ''), devMode }).listen(Number(PORT), devMode ? '127.0.0.1' : undefined);
+  const server = createServer({ clientId: SPOTIFY_CLIENT_ID, publicUrl: PUBLIC_URL.replace(/\/$/, ''), devMode, version: process.env.APP_VERSION || undefined }).listen(Number(PORT), devMode ? '127.0.0.1' : undefined);
   for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => { server.close(() => process.exit(0)); setTimeout(() => process.exit(0), 2000).unref(); }); // open websockets would delay close
 }

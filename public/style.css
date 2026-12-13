@@ -45,6 +45,8 @@ ul { list-style: none; padding: 0; margin: 0; }
 li { padding: 10px 0; border-bottom: 1px solid var(--rule); display: flex; justify-content: space-between; align-items: baseline; gap: 12px; overflow-wrap: anywhere; }
 li:last-child { border-bottom: 0; }
 li .grow { flex: 1; min-width: 0; }
+li.removed > :not(button) { opacity: .35; }
+#review-ready.secondary { background: var(--card); }
 .track { flex-direction: column; align-items: stretch; }
 .track iframe { display: block; width: 100%; border: 0; }
 .track { gap: 8px; }
@@ -114,14 +116,25 @@ li .grow { flex: 1; min-width: 0; }
 .embed-hidden { position: fixed; right: 0; bottom: 0; width: 300px; height: 80px; overflow: hidden; opacity: 0; pointer-events: none; z-index: -1; }
 .embed-hidden h2 { display: none; }
 
+footer { padding: 0 20px calc(16px + env(safe-area-inset-bottom)); text-align: center; font-size: .8rem; color: var(--muted); }
+footer a { color: inherit; }
+
 /* home */
-body.home main { min-height: 100dvh; display: flex; flex-direction: column; justify-content: center; }
+body.home { min-height: 100dvh; display: flex; flex-direction: column; }
+body.home main { width: 100%; flex: 1; display: flex; flex-direction: column; justify-content: center; }
 .lede { color: var(--muted); font-size: 1.1rem; margin-bottom: 40px; }
 body.home section { padding-top: 24px; border-top: 1px solid var(--rule); }
 #join { display: grid; grid-template-columns: 1fr auto; gap: 6px 10px; align-items: stretch; }
 #join label { grid-column: 1 / -1; }
 #join input { margin: 0; text-align: center; font-size: 1.4rem; font-weight: 700; letter-spacing: .3em; text-transform: uppercase; }
 #join button { width: auto; margin: 0; padding-inline: 28px; }
+#join #tv { grid-column: 1 / -1; width: 100%; }
+#screen-box { margin-bottom: 16px; }
+#app-stop { margin-top: 24px; }
+#settings-summary { display: grid; grid-template-columns: max-content 1fr; margin: 0 0 24px; max-width: 30rem; }
+#settings-summary dt, #settings-summary dd { margin: 0; padding: 10px 0; border-bottom: 1px solid var(--rule); }
+#settings-summary dt { padding-right: 24px; color: var(--muted); }
+#settings-summary dd { text-align: right; font-weight: 600; }
 
 /* phone: primary actions pinned where the thumb is */
 @media (max-width: 899px) {

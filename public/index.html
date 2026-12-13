@@ -28,14 +28,20 @@
       <label for="code">Room code</label>
       <input id="code" name="code" maxlength="4" autocomplete="off" autocapitalize="characters" required pattern="[A-Za-z]{4}">
       <button type="submit">Join</button>
+      <button type="button" class="secondary" id="tv">Use as TV screen</button>
     </form>
   </section>
 </main>
+<footer>Version {{version}} · <a href="https://github.com/OneAutumnMango/guesssong" target="_blank" rel="noopener">Source</a></footer>
 <script>
 document.getElementById('join').addEventListener('submit', (e) => {
   e.preventDefault();
   const code = document.getElementById('code').value.trim().toUpperCase();
   location.href = '/login?room=' + encodeURIComponent(code);
+});
+document.getElementById('tv').addEventListener('click', () => {
+  if (!document.getElementById('join').reportValidity()) return;
+  location.href = '/play.html#screen=' + document.getElementById('code').value.trim().toUpperCase();
 });
 // saved seat from the last game (localStorage, 12 h)
 try {

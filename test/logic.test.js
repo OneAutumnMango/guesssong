@@ -39,3 +39,12 @@ test('pickTracks: short pool returns fewer, no throw', () => {
 test('scoreFor clamps negative elapsed', () => {
   assert.equal(scoreFor(true, -2000), 1000);
 });
+
+test('pickTracks: unseen songs first, then the longest-unseen', () => {
+  const pools = { a: ['1', '2', '3', '4', '5'].map(t) };
+  const used = new Map([['1', 2], ['2', 1], ['3', 2]]);
+  for (let i = 0; i < 20; i++) {
+    assert.deepEqual(pickTracks(pools, 2, Math.random, used).a.map((x) => x.id).sort(), ['4', '5']);
+    assert.deepEqual(pickTracks(pools, 3, Math.random, used).a.map((x) => x.id).sort(), ['2', '4', '5']);
+  }
+});

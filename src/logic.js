@@ -3,7 +3,8 @@ export const scoreFor = (correct, elapsedMs, durationMs = 20000) =>
 
 export const perPlayerCount = (perPerson, poolSizes) => Math.min(perPerson, ...poolSizes);
 
-export function pickTracks(pools, perPlayer, rng = Math.random) {
+// used: track id -> number of the last game it was dealt in; unseen songs go first, then the oldest
+export function pickTracks(pools, perPlayer, rng = Math.random, used = new Map()) {
   const taken = new Set();
   const out = {};
   for (const [player, pool] of Object.entries(pools)) {
@@ -12,6 +13,7 @@ export function pickTracks(pools, perPlayer, rng = Math.random) {
       const j = Math.floor(rng() * (i + 1));
       [a[i], a[j]] = [a[j], a[i]];
     }
+    a.sort((x, y) => (used.get(x.id) ?? 0) - (used.get(y.id) ?? 0)); // stable: the shuffle survives within a tier
     out[player] = [];
     for (const t of a) {
       if (out[player].length >= perPlayer) break;

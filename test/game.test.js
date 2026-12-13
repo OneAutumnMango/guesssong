@@ -599,3 +599,101 @@ test('passHost removes the old host and makes the new host a player', () => {
   g.passHost('b');
   assert.deepEqual([g.hostId, g.settings.hostPlays, g.participants()], ['b', true, ['b', 'c']]);
 });
+
+test('a new game avoids songs already dealt in this room, including removed ones', () => {
+  const g = mk();
+  const pools = { a: pool('a'), b: pool('b') };
+  g.start(pools);
+  const first = ['a', 'b'].flatMap((id) => g.view(id).myTracks.map((x) => x.id));
+  g.removeTrack('a', g.view('a').myTracks[0].id);
+  g.reset();
+  g.start(pools);
+  const second = ['a', 'b'].flatMap((id) => g.view(id).myTracks.map((x) => x.id));
+  assert.ok(pools.a.length >= first.length, 'fixture pool must be big enough for two games');
+  assert.deepEqual(second.filter((id) => first.includes(id)), []);
+});
+
+const reviewing = (buffer = 2) => {
+  const g = mk();
+  g.configure({ perPerson: 4, buffer });
+  g.start({ a: pool('a'), b: pool('b') });
+  return g;
+};
+
+test('a removed song stays in the list, marked, and can be restored', () => {
+  const g = reviewing();
+  const ids = () => g.view('a').myTracks.map((x) => x.id);
+  const before = ids();
+  g.removeTrack('a', before[1]);
+  assert.deepEqual(ids(), before);
+  assert.deepEqual(g.view('a').myTracks.map((x) => !!x.removed), [false, true, false, false]);
+  assert.equal(g.view('a').removalsLeft, 1);
+  g.restoreTrack('a', before[1]);
+  assert.ok(g.view('a').myTracks.every((x) => !x.removed));
+  assert.equal(g.view('a').removalsLeft, 2);
+});
+
+test('undo frees the removal for a different song', () => {
+  const g = reviewing(1);
+  const [t0, t1] = g.view('a').myTracks;
+  g.removeTrack('a', t0.id);
+  g.restoreTrack('a', t0.id);
+  g.removeTrack('a', t1.id);
+  g.setReady('a');
+  g.setReady('b');
+  assert.ok(g.queue.some((q) => q.track.id === t0.id));
+  assert.ok(!g.queue.some((q) => q.track.id === t1.id));
+});
+
+test('remove and restore reject bad requests', () => {
+  const g = reviewing();
+  const [t0] = g.view('a').myTracks;
+  assert.throws(() => g.restoreTrack('a', t0.id), /not removed/);
+  g.removeTrack('a', t0.id);
+  assert.throws(() => g.removeTrack('a', t0.id), /already removed/);
+  assert.throws(() => g.restoreTrack('b', t0.id), /not removed/);
+  assert.throws(() => g.restoreTrack('zz', t0.id), /Not a participant/);
+  g.setReady('a');
+  g.setReady('b');
+  assert.throws(() => g.restoreTrack('a', t0.id), /Not in review/);
+});
+
+test('removed songs stay out of the game and the rest are trimmed to keep', () => {
+  const g = reviewing();
+  const [t0] = g.view('a').myTracks;
+  g.removeTrack('a', t0.id); // one of two allowed
+  g.setReady('a');
+  g.setReady('b');
+  assert.equal(g.queue.filter((q) => q.ownerId === 'a').length, 2);
+  assert.ok(!g.queue.some((q) => q.track.id === t0.id));
+});
+
+test('once a pool is used up, the songs seen longest ago come back first', () => {
+  const g = mk();
+  g.configure({ perPerson: 4, buffer: 0 });
+  const pools = { a: pool('a', 10), b: pool('b', 10) };
+  const play = () => {
+    g.start(pools);
+    const ids = g.view('a').myTracks.map((x) => x.id);
+    g.reset();
+    return ids;
+  };
+  const [g1, g2, g3] = [play(), play(), play()];
+  assert.equal(g3.length, 4);
+  const unseen = pools.a.map((x) => x.id).filter((id) => !g1.includes(id) && !g2.includes(id));
+  assert.ok(unseen.every((id) => g3.includes(id)), 'both unseen songs are dealt');
+  assert.equal(g3.filter((id) => g1.includes(id)).length, 2, 'filled from the oldest game');
+  assert.equal(g3.filter((id) => g2.includes(id)).length, 0);
+});
+
+test('undoing a removal un-readies only that player', () => {
+  const g = reviewing(1);
+  const [t0] = g.view('a').myTracks;
+  g.removeTrack('a', t0.id);
+  g.setReady('a');
+  g.restoreTrack('a', t0.id);
+  assert.equal(g.view('a').players.find((p) => p.id === 'a').ready, false);
+  assert.equal(g.setReady('b'), false, 'a must press Ready again');
+  assert.equal(g.phase, 'review');
+  assert.equal(g.setReady('a'), true);
+});

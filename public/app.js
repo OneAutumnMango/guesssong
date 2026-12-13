@@ -25,8 +25,10 @@
 
   // --- key: hash -> sessionStorage -> localStorage seat; the hash is scrubbed after reading
   let key = null, savedCode = null;
+  // #screen=CODE: this browser is the TV screen, not a player. It never touches a player's seat.
+  const screenCode = (/^#screen=([A-Za-z]{4})$/.exec(location.hash) || [])[1]?.toUpperCase() || null;
   const hm = /(?:^#|&)key=([^&]+)/.exec(location.hash);
-  if (hm) {
+  if (screenCode) { /* no key */ } else if (hm) {
     try { key = decodeURIComponent(hm[1]); } catch (e) { key = hm[1]; }
     try { sessionStorage.setItem('key', key); } catch (e) { /* ignore */ }
     saveSeat(key, null);
@@ -67,11 +69,12 @@
   function clearGuessErr() { clearTimeout(guessErrTimer); guessErrTimer = null; }
   function send(msg) { lastSent = msg.type; clearGuessErr(); showError(''); if (ws && ws.readyState === 1) ws.send(JSON.stringify(msg)); }
   function showError(msg) { const e = $('error'); e.textContent = msg || ''; e.hidden = !msg; }
+  const hello = () => send(screenCode ? { type: 'screen', code: screenCode } : { type: 'hello', key });
   function ended(msg) {
     if (controller && controller.pause) controller.pause();
     clearInterval(tick); clearInterval(watchTimer);
     $('error').hidden = true; $('banner').hidden = true;
-    const code = roomCode();
+    const code = screenCode ? null : roomCode();
     mount([el('div', { class: 'terminal' },
       el('p', { text: msg }),
       code ? el('a', { class: 'btn', href: '/login?room=' + encodeURIComponent(code), text: 'Rejoin with Spotify' }) : null,
@@ -87,14 +90,16 @@
   });
   function connect() {
     ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
-    ws.onopen = () => { awaitingHello = true; retry = 0; guessPending = false; $('banner').hidden = true; send({ type: 'hello', key }); };
+    ws.onopen = () => { awaitingHello = true; retry = 0; guessPending = false; $('banner').hidden = true; hello(); };
     ws.onmessage = (ev) => {
       if (redirecting) return;
       let m; try { m = JSON.parse(ev.data); } catch (e) { return; }
-      if (m.type === 'error') {
+      if (m.type === 'audio') {
+        screenCommand(m.cmd);
+      } else if (m.type === 'error') {
         if (awaitingHello) { // hello rejected: terminal, do not retry
-          closing = true; ws.close(); clearSeat();
-          ended('Your seat is no longer available. You may have been removed while away, or the game has ended.');
+          closing = true; ws.close(); if (!screenCode) clearSeat();
+          ended(screenCode ? String(m.message) : 'Your seat is no longer available. You may have been removed while away, or the game has ended.');
         } else {
           const guessErr = lastSent === 'guess';
           if (guessErr) guessPending = false;
@@ -109,13 +114,14 @@
       } else if (m.type === 'state') {
         awaitingHello = false; if (!guessErrTimer) showError(''); view = m.view;
         if (view.myGuess || view.phase !== 'playing') guessPending = false;
-        if (typeof view.code === 'string' && view.code && view.code !== savedCode) { savedCode = view.code; saveSeat(key, view.code); }
+        if (!screenCode && typeof view.code === 'string' && view.code && view.code !== savedCode) { savedCode = view.code; saveSeat(key, view.code); }
         const r = view.round || {};
         // a state sent before our own pause/resume click was processed must not undo the local intent
         if (performance.now() - lastLocalPauseAt > 1000) pausedIntent = !!r.paused;
         if (view.phase === 'playing' && prevViewPaused !== null && prevViewPaused !== !!r.paused && r.timed !== false) $('live').textContent = r.paused ? 'Round paused' : 'Round resumed';
         prevViewPaused = view.phase === 'playing' ? !!r.paused : null;
         localDeadline = view.phase === 'playing' && Number.isFinite(r.remainingMs) ? performance.now() + r.remainingMs : null;
+        if (!!view.hasScreen !== hadScreen) { hadScreen = !!view.hasScreen; lastPhase = null; remotePaused = false; } // rebuild: the audio controls moved
         render();
         // the server dropped our Spotify token when the last game started: log in again for a fresh one
         const code = roomCode();
@@ -147,6 +153,25 @@
     w.className = v ? 'embed-visible' : 'embed-hidden';
     w.setAttribute('aria-hidden', v ? 'false' : 'true');
     w.inert = !v; // off-screen embed must not take keyboard focus
+  }
+  // the browser that makes the sound: the TV screen if one is connected, otherwise the host's
+  const isAudio = () => !!view && (!!view.screen || (view.you === view.hostId && !view.hasScreen));
+  let hadScreen = false, remotePaused = false;
+  function startAudio() {
+    if (apiFailed || !controller) { showError('The Spotify player is not ready yet.'); return; }
+    // the round starts when the embed reports sound
+    playClicked = true; fallback = false; playSent = false; slowLoad = false; clickAt = performance.now();
+    try { controller.play(); } catch (e) { showError('Could not start the player.'); }
+    startWatch();
+    render();
+  }
+  function screenCommand(cmd) {
+    if (!view || !view.screen) return;
+    if (cmd === 'play') { if (view.phase === 'between' && !playSent) startAudio(); return; }
+    if (!controller) return;
+    if (cmd === 'pause') controller.pause();
+    else if (prevPaused === undefined) controller.play(); // connected mid-round: nothing to resume yet
+    else controller.resume();
   }
   function sendPause() { if (timed() && !pausedIntent) { pausedIntent = true; send({ type: 'pause' }); } }
   function sendResume() { if (timed() && pausedIntent) { pausedIntent = false; send({ type: 'resume' }); } }
@@ -181,7 +206,7 @@
     audioEnded = audioDur > 0 && audioPos >= audioDur - 1000;
     audioStarted = audioPlaying && !d.isBuffering;
     updateAudioUi();
-    if (!view || view.you !== view.hostId) return;
+    if (!isAudio()) return;
     // ignore a late event of the previous track: sound must be fresh (near the start or for the loaded uri)
     const fresh = d.playingURI ? d.playingURI === loadedUri : audioPos < 2000;
     // the round starts when sound starts: our Play click, or the embed's own button in the fallback
@@ -191,7 +216,7 @@
       send({ type: 'play' });
       syncEmbed();
     }
-    if (view.phase === 'playing') {
+    if (view.phase === 'playing' && !view.screen) { // the screen only follows; the phone controls pausing
       if (performance.now() - lastLocalPauseAt < 1000) return; // echo of our own click
       if (was === false && d.isPaused === true && !audioEnded) sendPause(); // paused by itself, not the end of the track
       else if (was === true && d.isPaused === false) sendResume();
@@ -229,7 +254,12 @@
   let embedStarted = false;
   // the ONLY place that shows the embed: during reveal, and as the last-resort fallback in between
   function syncEmbed() {
-    if (view.you !== view.hostId) return;
+    if (!isAudio()) { // not (or no longer) the one making sound
+      clearInterval(watchTimer); playClicked = fallback = false; embedPhase = null;
+      if (controller && controller.pause) controller.pause();
+      setEmbedVisible(false); $('embed-note').hidden = true;
+      return;
+    }
     if (embedPhase !== view.phase) { // new phase: reset the play guards
       embedPhase = view.phase;
       playClicked = playSent = fallback = slowLoad = false;
@@ -337,10 +367,16 @@
 
   const RANGES = { short_term: 'last 4 weeks', medium_term: 'last 6 months', long_term: 'all time' };
   const bufMax = (p) => (Number.isInteger(p) && p >= 1 ? Math.min(20, p - 1) : 20);
-  const settingsSummary = () => {
+  const settingsRows = () => {
     const s = view.settings;
-    return 'Settings: ' + (s.source === 'top' ? 'top ' + s.topLimit + ' tracks (' + RANGES[s.topRange] + ')' : s.source === 'liked' ? 'liked songs' : 'recently played') + ', ' + s.perPerson + ' songs each, ' +
-      s.buffer + ' removals each, ' + (s.rounds ? s.rounds + (s.rounds === 1 ? ' round' : ' rounds') : 'all songs played') + ', ' + (s.timer === false ? 'no timer' : '20 s timer') + (s.hostPlays ? ', host plays' : ', host only hosts');
+    const rows = [
+      ['Songs from', s.source === 'top' ? 'Top ' + s.topLimit + ' tracks, ' + RANGES[s.topRange] : s.source === 'liked' ? 'Liked songs' : 'Recently played'],
+      ['Songs each', s.perPerson],
+      ['Removals each', s.buffer],
+      ['Rounds', s.rounds || 'All songs'],
+      ['Timer', s.timer === false ? 'Off' : '20 seconds'],
+    ];
+    return rows.flatMap(([k, v]) => [el('dt', { text: k }), el('dd', { text: String(v) })]);
   };
 
   function lobby() {
@@ -403,7 +439,7 @@
         el('p', { id: 'start-note', class: 'muted' }),
         Object.assign(btn('Start', () => { if (push()) send({ type: 'start' }); }), { id: 'start-btn' })));
     } else {
-      out.push(el('p', { id: 'settings-summary', class: 'muted', text: settingsSummary() }));
+      out.push(el('h2', { text: 'Settings' }), el('dl', { id: 'settings-summary' }, ...settingsRows()));
       out.push(el('p', { class: 'muted', text: 'Waiting for the host to start…' }));
     }
     return out;
@@ -417,7 +453,7 @@
   }
   function trackLi(t, i) {
     const f = spotifyFrame(t.id, 'Your song ' + (i + 1));
-    const b = btn('Remove', () => send({ type: 'remove', trackId: t.id }), 'secondary', 'remove-' + t.id);
+    const b = btn('Remove', () => send({ type: b.dataset.act, trackId: t.id }), 'secondary', 'remove-' + t.id);
     const li = el('li', { class: 'track' }, f || el('span', { text: t.title }), f ? null : el('span', { class: 'muted', text: t.artist }), b);
     reviewLis.set(t.id, { li, b });
     return li;
@@ -429,9 +465,15 @@
     for (const [id, r] of [...reviewLis]) if (!ids.has(id)) { r.li.remove(); reviewLis.delete(id); }
     const ul = $('review-list');
     tracks.forEach((t, i) => { if (!reviewLis.has(t.id)) ul.append(trackLi(t, i)); });
-    const keepN = Number.isFinite(view.keep) ? view.keep : 1;
-    const can = (view.removalsLeft || 0) > 0 && tracks.length > keepN;
-    for (const r of reviewLis.values()) r.b.disabled = !can;
+    const can = (view.removalsLeft || 0) > 0;
+    for (const t of tracks) { // removed songs stay listed so a wrong tap can be undone
+      const { li, b } = reviewLis.get(t.id);
+      li.classList.toggle('removed', !!t.removed);
+      b.dataset.act = t.removed ? 'restore' : 'remove';
+      b.textContent = t.removed ? 'Undo' : 'Remove';
+      b.disabled = !t.removed && !can;
+    }
+    $('review-ready').classList.toggle('secondary', can); // green once enough are removed; pressable either way
     $('review-head').textContent = reviewHeader();
     const me = view.players.find((p) => p.id === view.you);
     const n = view.players.filter((p) => p.ready).length + '/' + view.players.length;
@@ -440,6 +482,7 @@
   }
 
   function review() {
+    if (view.screen) return [el('p', { class: 'big', text: 'Check your songs' }), el('p', { class: 'muted', text: 'Ready: ' + view.players.filter((p) => p.ready).length + '/' + view.players.length })];
     if (!view.myTracks) return [el('p', { text: 'Waiting for the other players…' })];
     reviewLis = new Map();
     const ready = btn('Ready', () => send({ type: 'ready' }));
@@ -465,12 +508,7 @@
         render();
         return;
       }
-      if (apiFailed || !controller) { showError('The Spotify player is not ready yet.'); return; }
-      // same user gesture: start audio here; the round starts when the embed reports sound
-      playClicked = true; fallback = false; playSent = false; slowLoad = false; clickAt = performance.now();
-      try { controller.play(); } catch (e) { showError('Could not start the player.'); }
-      startWatch();
-      render();
+      startAudio(); // same user gesture
     }, 'icon-btn', 'Play');
     setIcon(b, starting ? 'pause' : 'play', starting ? 'Pause' : 'Play');
     b.disabled = apiFailed;
@@ -483,8 +521,26 @@
       msg ? el('p', { class: 'muted', text: msg }) : null);
   }
 
+  // host's phone while a TV screen makes the sound
+  function remotePlayCard() {
+    return el('section', { id: 'now-playing' }, el('h2', { text: 'Now playing' }),
+      btn('Play on the TV', () => send({ type: 'play' }), '', 'Play'),
+      el('p', { class: 'muted', text: 'Nothing happening? Check the TV screen, it may need a tap.' }));
+  }
+  function remoteControls() {
+    const paused = () => (timed() ? pausedIntent : remotePaused);
+    const toggle = btn('', () => {
+      const cmd = paused() ? 'resume' : 'pause';
+      lastLocalPauseAt = performance.now(); pausedIntent = remotePaused = cmd === 'pause';
+      send({ type: 'audio', cmd }); toggle.textContent = paused() ? 'Resume' : 'Pause';
+    }, 'secondary', 'remote-toggle');
+    toggle.textContent = paused() ? 'Resume' : 'Pause';
+    return [toggle];
+  }
+
   function between() {
-    if (isHost()) return [roundHeader(), playCard()];
+    if (view.screen) return [roundHeader(), playCard()];
+    if (isHost()) return [roundHeader(), view.hasScreen ? remotePlayCard() : playCard()];
     return [roundHeader(), el('p', { class: 'big', text: 'Get ready' })];
   }
 
@@ -521,17 +577,19 @@
   // updates only what changed; the host's slider/toggle nodes and a seek drag survive broadcasts
   function syncPlaying() {
     const hc = $('host-controls');
-    if (hc && controller && !hc.firstChild) hc.append(...hostControls());
+    if (hc && !hc.firstChild) { if (view.hasScreen) hc.append(...remoteControls()); else if (controller) hc.append(...hostControls()); }
     updateAudioUi();
     const slot = $('play-slot');
     const iAmGuesser = view.settings.hostPlays || !isHost();
     const opts = view.players.filter((p) => !(p.id === view.you || (!view.settings.hostPlays && p.id === view.hostId)));
-    const variant = !iAmGuesser ? 'host' : view.iOwnThisSong ? 'owner' : view.myGuess ? 'locked' : 'guess';
+    const variant = view.screen ? 'screen' : !iAmGuesser ? 'host' : view.iOwnThisSong ? 'owner' : view.myGuess ? 'locked' : 'guess';
     const sig = variant + (variant === 'guess' ? ':' + opts.map((p) => p.id + '=' + tag(p)).join(',') : '');
     if (slot.dataset.sig !== sig) {
       slot.dataset.sig = sig;
       guessBtns = [];
-      if (variant === 'host') {
+      if (variant === 'screen') {
+        slot.replaceChildren(el('h2', { text: 'Whose song is this?' }), el('p', { text: 'Lock in your guess on your phone.' }), el('p', { id: 'guessed-count', class: 'muted' }));
+      } else if (variant === 'host') {
         slot.replaceChildren(el('p', { text: 'Hosting' }), el('p', { id: 'guessed-count', class: 'muted' }));
       } else if (variant === 'owner') {
         slot.replaceChildren(el('p', { text: 'This one is yours! Sit this round out while the others guess.' }));
@@ -582,9 +640,9 @@
     const card = el('section', { id: 'reveal-card' }, el('h2', { text: 'It was ' + nameOf(r.ownerId) + '’s song' }));
     card.dataset.round = String(view.round.index);
     // the host listens through the visible host embed (unless it failed to load); everyone else gets a slim player
-    const f = !isHost() || apiFailed ? spotifyFrame(r.track.id, 'Revealed song') : null;
+    const f = !isAudio() || apiFailed ? spotifyFrame(r.track.id, 'Revealed song') : null;
     if (f) card.append(f);
-    card.append(el('p', { text: view.myGuess ? (view.myGuess === r.ownerId ? 'You got it! +' + pts : 'Wrong guess, +0') : 'No guess, +0' }));
+    if (!view.screen) card.append(el('p', { text: view.myGuess ? (view.myGuess === r.ownerId ? 'You got it! +' + pts : 'Wrong guess, +0') : 'No guess, +0' }));
     if (mine >= STREAK_MIN) card.append(el('p', {}, streakEl(me)));
     else if (streakLost) card.append(el('p', { class: 'muted', text: 'Streak lost' }));
     const out = [roundHeader(), card, scoreboard()];
@@ -618,6 +676,19 @@
     setEmbedVisible(false); $('embed-note').hidden = true; $('live').textContent = '';
   }
 
+  // host only: the TV screen's status
+  function syncScreenBox() {
+    const box = $('screen-box');
+    const sig = JSON.stringify([isHost(), view.hasScreen, view.phase === 'lobby']);
+    if (box.dataset.sig === sig) return; // unchanged buttons keep focus
+    box.dataset.sig = sig;
+    const kids = !isHost() ? [] : view.hasScreen
+      ? [el('p', { class: 'muted', text: 'TV screen connected: it plays the music.' }), btn('Disconnect TV screen', () => send({ type: 'screenRemove' }), 'secondary', 'screen-remove')]
+      : view.phase === 'lobby' ? [el('p', { class: 'muted', text: 'Playing on a TV? Open this site on the laptop, enter the room code and choose “Use as TV screen”.' })] : [];
+    box.replaceChildren(...kids);
+    box.hidden = !kids.length;
+  }
+
   const phases = { lobby, review, between, playing, reveal, finished };
   function devBanner() {
     let b = $('dev-banner');
@@ -634,6 +705,7 @@
     const m = [], f = [], sd = [];
     for (const k of kids) (k.classList.contains('side') ? sd : k.classList.contains('foot') ? f : m).push(k);
     app.replaceChildren(...m); appFoot.replaceChildren(...f); appSide.replaceChildren(...sd);
+    $('app-stop').replaceChildren(); // render() refills it; the ended and error screens have no Stop
   }
 
   function render() {
@@ -656,19 +728,19 @@
       if ($('f-buffer') && document.activeElement !== $('f-per')) $('f-buffer').max = bufMax(view.settings.perPerson);
       set('f-notimer', view.settings.timer === false);
       set('f-hp', view.settings.hostPlays);
-      if ($('settings-summary')) $('settings-summary').textContent = settingsSummary();
+      if ($('settings-summary')) $('settings-summary').replaceChildren(...settingsRows());
     } else {
       clearInterval(tick);
       const a = document.activeElement;
       const fk = a && a.dataset ? a.dataset.focus || a.id : null;
       const f = phases[view.phase];
       const kids = f ? f() : [el('p', { text: 'Unknown state' })];
-      if (isHost() && ['review', 'between', 'playing', 'reveal'].includes(view.phase)) kids.push(stopButton());
       mount(kids);
+      $('app-stop').replaceChildren(...(isHost() && ['review', 'between', 'playing', 'reveal'].includes(view.phase) ? [stopButton()] : []));
       if (pendingReviewSync) { pendingReviewSync = false; syncReview(); }
       if (pendingPlaySync) { pendingPlaySync = false; syncPlaying(); updCountdown(); }
       if (fk) {
-        const t = [...$('stage').querySelectorAll('[data-focus],[id]')].find((x) => (x.dataset.focus || x.id) === fk);
+        const t = [...document.querySelectorAll('main [data-focus], main [id]')].find((x) => (x.dataset.focus || x.id) === fk);
         if (t) t.focus();
       }
     }
@@ -676,10 +748,15 @@
     lastPhase = view.phase;
     lastHost = isHost();
     devBanner();
+    syncScreenBox();
     syncEmbed();
   }
 
-  if (!key) {
+  if (screenCode) {
+    // one click before connecting: browsers only let a page play sound after the user has interacted with it
+    mount([el('div', { class: 'terminal' }, el('p', { text: 'Use this browser as the TV screen for room ' + screenCode + '. Turn the sound up.' }),
+      btn('Connect this screen', () => { mount([el('p', { text: 'Connecting…' })]); connect(); }, '', 'connect-screen'))]);
+  } else if (!key) {
     mount([el('div', { class: 'terminal' }, el('p', { text: 'No session.' }),
       el('a', { class: 'btn secondary', href: '/', text: 'Home page' }))]);
   } else connect();

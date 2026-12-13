@@ -13,3 +13,9 @@ test('hidden Spotify embed stays inside the viewport and is not display:none', (
   assert.match(rule, /opacity\s*:\s*0(\.\d+)?\s*;/, 'invisible via opacity (opacity:0 still loads and plays: tested)');
   assert.match(rule, /pointer-events\s*:\s*none/, 'cannot be clicked');
 });
+
+// The Ready button floats over the song list on phones, so its not-yet-green style must stay opaque.
+test('the grey Ready button is not see-through', () => {
+  const css = readFileSync(new URL('../public/style.css', import.meta.url), 'utf8');
+  assert.match(css, /#review-ready\.secondary\s*\{[^}]*background\s*:\s*var\(--card\)/);
+});

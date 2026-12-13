@@ -1394,3 +1394,217 @@ test('a host with a token or a socket keeps the role', async () => {
     await t.close();
   }
 });
+
+test('pages show the version they are served with', async (t) => {
+  writeFileSync(join(publicDir, 'ver.html'), '<p>Version {{version}}</p>');
+  const app = createServer({ clientId: 'c', publicUrl: 'http://127.0.0.1', spotify, publicDir, version: '1.2.3<' });
+  await new Promise((r) => app.listen(0, '127.0.0.1', r));
+  t.after(() => new Promise((r) => app.close(r)));
+  const res = await fetch(`http://127.0.0.1:${app.address().port}/ver.html`);
+  assert.equal(await res.text(), '<p>Version 1.2.3&#60;</p>');
+});
+
+test('both real pages carry the version and the source link', () => {
+  for (const f of ['index.html', 'play.html']) {
+    const html = readFileSync(new URL(`../public/${f}`, import.meta.url), 'utf8');
+    assert.match(html, /Version \{\{version\}\}/);
+    assert.match(html, /href="https:\/\/github\.com\/OneAutumnMango\/guesssong"/);
+  }
+});
+
+test('remove and undo over the websocket', async () => {
+  const t = await boot();
+  try {
+    const { hc } = await pair(t);
+    hc.send({ type: 'start' });
+    const first = (await hc.phase('review')).view.myTracks[0];
+    const state = (left) => hc.until((m) => m.type === 'state' && m.view.removalsLeft === left);
+    hc.send({ type: 'remove', trackId: first.id });
+    assert.equal((await state(0)).view.myTracks[0].removed, true);
+    hc.send({ type: 'restore', trackId: first.id });
+    assert.ok(!(await state(1)).view.myTracks[0].removed);
+    hc.send({ type: 'restore', trackId: 5 });
+    assert.match((await hc.err()).message, /trackId/);
+  } finally {
+    await t.close();
+  }
+});
+
+test('New game deals different songs after everyone logs in again', async () => {
+  const t = await boot();
+  try {
+    const { hc, jc, code } = await pair(t);
+    const room = t.server.rooms.get(code);
+    const dealt = () => Object.values(room.game.tracks).flat().map((x) => x.id);
+    hc.send({ type: 'settings', settings: { perPerson: 10, buffer: 0 } }); // half of each 20-song pool
+    hc.send({ type: 'start' });
+    await hc.phase('review');
+    const firstGame = dealt();
+    hc.send({ type: 'toLobby' });
+    await hc.phase('lobby');
+    const h2 = await t.connect((await t.login(code, 'H')).key);
+    const j2 = await t.connect((await t.login(code, 'J')).key);
+    await j2.phase('lobby');
+    h2.send({ type: 'start' });
+    await h2.phase('review');
+    assert.equal(dealt().length, firstGame.length);
+    assert.deepEqual(dealt().filter((id) => firstGame.includes(id)), []);
+  } finally {
+    await t.close();
+  }
+});
+
+test('entry point puts APP_VERSION in the page footer, "dev" when unset', async (t) => {
+  for (const [APP_VERSION, shown] of [['9.8.7', '9.8.7'], ['', 'dev']]) {
+    const probe = http.createServer();
+    await new Promise((r) => probe.listen(0, '127.0.0.1', r));
+    const { port } = probe.address();
+    await new Promise((r) => probe.close(r));
+    const child = spawn(process.execPath, ['src/server.js'], {
+      cwd: new URL('..', import.meta.url).pathname,
+      env: { PATH: process.env.PATH, PUBLIC_URL: 'http://127.0.0.1', SPOTIFY_CLIENT_ID: 'x', PORT: String(port), APP_VERSION },
+    });
+    t.after(() => child.kill());
+    let html;
+    for (let i = 0; i < 100 && !html; i++) {
+      html = await fetch(`http://127.0.0.1:${port}/`).then((r) => r.text(), () => new Promise((r) => setTimeout(r, 50)));
+    }
+    assert.ok(html.includes(`Version ${shown} ·`), `footer should show ${shown}`);
+  }
+});
+
+test('the release image gets its version from the git tag', () => {
+  const read = (f) => readFileSync(new URL(`../${f}`, import.meta.url), 'utf8');
+  assert.match(read('.github/workflows/release.yml'), /build-args: APP_VERSION=\$\{\{ github\.ref_name \}\}/);
+  assert.match(read('Dockerfile'), /ARG APP_VERSION=dev\n[^\n]*APP_VERSION=\$APP_VERSION/);
+});
+
+// --- TV screen: a browser with no Spotify login that shows the game and plays the audio
+async function screenSetup(t) {
+  const p = await pair(t);
+  const sc = await t.connect();
+  sc.send({ type: 'screen', code: p.code });
+  await p.hc.until((m) => m.type === 'state' && m.view.hasScreen);
+  return { ...p, sc };
+}
+const stateWhere = (c, pred) => c.until((m) => m.type === 'state' && pred(m.view));
+const audio = (c, cmd) => c.until((m) => m.type === 'audio' && m.cmd === cmd);
+
+test('screen: joins with just the room code, and is not a player', async () => {
+  const t = await boot();
+  try {
+    const s = await screenSetup(t);
+    const v = (await stateWhere(s.sc, (x) => x.screen)).view;
+    assert.equal(v.you, null);
+    assert.equal(v.code, s.code);
+    assert.equal(v.players.length, 2);
+    assert.equal(t.server.rooms.get(s.code).game.players.size, 2);
+    s.sc.send({ type: 'start' });
+    assert.match((await s.sc.err()).message, /screen/i);
+  } finally {
+    await t.close();
+  }
+});
+
+test('screen: unknown room is refused and the newest screen takes over', async () => {
+  const t = await boot();
+  try {
+    const s = await screenSetup(t);
+    const bad = await t.connect();
+    bad.send({ type: 'screen', code: 'ZZZZ' });
+    assert.match((await bad.err()).message, /room/i);
+    const closed = new Promise((r) => s.sc.ws.on('close', r));
+    const second = await t.connect();
+    second.send({ type: 'screen', code: s.code.toLowerCase() });
+    assert.equal(await closed, 1000);
+    await stateWhere(second, (v) => v.screen);
+    await new Promise((r) => setTimeout(r, 50));
+    assert.ok(t.server.rooms.get(s.code).screen, 'the old socket closing must not detach the new one');
+  } finally {
+    await t.close();
+  }
+});
+
+test('screen: host Play is relayed, the round starts when the screen reports sound', async () => {
+  const t = await boot(5000);
+  try {
+    const s = await screenSetup(t);
+    s.hc.send({ type: 'settings', settings: { perPerson: 2, buffer: 0 } });
+    s.hc.send({ type: 'start' });
+    await s.hc.phase('review');
+    const rv = (await stateWhere(s.sc, (v) => v.phase === 'review')).view;
+    assert.ok(!rv.myTracks && !rv.nextUri, 'no song lists on the TV');
+    s.hc.send({ type: 'ready' });
+    s.jc.send({ type: 'ready' });
+    const bv = (await s.sc.phase('between')).view;
+    assert.match(bv.nextUri, /^spotify:track:/);
+    const game = t.server.rooms.get(s.code).game;
+
+    s.hc.send({ type: 'play' });
+    await audio(s.sc, 'play');
+    assert.equal(game.phase, 'between');
+    s.sc.send({ type: 'play' });
+    const pv = (await s.sc.phase('playing')).view;
+    assert.ok(!pv.reveal && !JSON.stringify(pv).includes('ownerId'), 'owner stays secret on the TV');
+
+    s.hc.send({ type: 'audio', cmd: 'pause' });
+    await audio(s.sc, 'pause');
+    assert.notEqual(game.pausedAt, null);
+    s.hc.send({ type: 'audio', cmd: 'resume' });
+    await audio(s.sc, 'resume');
+    assert.equal(game.pausedAt, null);
+    s.hc.send({ type: 'audio', cmd: 'replay' }); // removed: it did not work with the real player
+    assert.match((await s.hc.err()).message, /command/i);
+    s.hc.send({ type: 'audio', cmd: 'explode' });
+    assert.match((await s.hc.err()).message, /command/i);
+    s.sc.send({ type: 'next' });
+    assert.match((await s.sc.err()).message, /screen/i);
+  } finally {
+    await t.close();
+  }
+});
+
+test('screen: untimed rounds can still be paused from the phone', async () => {
+  const t = await boot();
+  try {
+    const s = await screenSetup(t);
+    s.hc.send({ type: 'settings', settings: { perPerson: 2, buffer: 0, timer: false } });
+    s.hc.send({ type: 'start' });
+    await s.hc.phase('review');
+    s.hc.send({ type: 'ready' });
+    s.jc.send({ type: 'ready' });
+    await s.sc.phase('between');
+    s.sc.send({ type: 'play' });
+    await s.sc.phase('playing');
+    s.hc.send({ type: 'audio', cmd: 'pause' });
+    await audio(s.sc, 'pause');
+  } finally {
+    await t.close();
+  }
+});
+
+test('screen: when it drops the phone plays again; it can rejoin; host can remove it', async () => {
+  const t = await boot();
+  try {
+    const s = await screenSetup(t);
+    s.sc.ws.close();
+    await stateWhere(s.hc, (v) => v.hasScreen === false);
+    s.hc.send({ type: 'play' });
+    assert.match((await s.hc.err()).message, /not between/i, 'no screen: Play goes to the game as before');
+    const again = await t.connect();
+    again.send({ type: 'screen', code: s.code });
+    await stateWhere(s.hc, (v) => v.hasScreen);
+    const closed = new Promise((r) => again.ws.on('close', r));
+    s.hc.send({ type: 'screenRemove' });
+    await stateWhere(s.hc, (v) => v.hasScreen === false);
+    assert.equal(await closed, 1000);
+  } finally {
+    await t.close();
+  }
+});
+
+test('home page offers the TV screen', () => {
+  const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+  assert.match(html, /Use as TV screen/);
+  assert.match(html, /play\.html#screen=/);
+});
