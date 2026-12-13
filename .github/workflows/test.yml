@@ -27,6 +27,7 @@ jobs:
       - run: npm test
   e2e:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -44,6 +45,7 @@ jobs:
   docker:
     if: github.ref_type != 'tag'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - run: docker build -t guesssong:ci .
@@ -54,4 +56,5 @@ jobs:
             sleep 3
           done
           docker logs gs
+          docker inspect -f '{{json .State.Health}}' gs
           exit 1

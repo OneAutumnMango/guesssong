@@ -102,7 +102,7 @@ Pushes to `main` and pull requests run the tests. Pushing an `X.Y.Z` git tag run
 git tag 0.1.0 && git push origin 0.1.0
 ```
 
-To also block merging on failing tests, enable branch protection on `main` and require the `Test / test` status check. This is a GitHub repo setting and cannot be done from the repo files.
+To also block merging on failing tests, enable branch protection on `main` and require the `Test / test`, `Test / e2e` and `Test / docker` status checks. This is a GitHub repo setting and cannot be done from the repo files.
 
 ## Tests
 
@@ -136,4 +136,5 @@ Not automated; run with a PC host and a phone player, both on allowlisted accoun
 - [ ] Host taps Play on a phone and audio starts. Also test a phone as host, and iOS Safari if available.
 - [ ] Guess, reveal and scoreboard are correct, and faster guesses score higher.
 - [ ] Reload a player's page mid-game and the state restores.
+- [ ] Start a round, pause, reload the host page, press Resume, and check the music restarts (same after disconnecting the TV screen while paused).
 - [ ] The node process stays well under 100 MB in `top`/`ps`.
