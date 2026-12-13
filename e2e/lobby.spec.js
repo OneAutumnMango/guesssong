@@ -21,14 +21,15 @@ test('the settings form keeps focus and typed text while others join', async () 
   const code = await roomCode(host);
   const rounds = host.locator('#f-rounds');
   await rounds.focus();
+  const node = await rounds.elementHandle();
   await host.keyboard.type('7'); // no blur and no Enter, so nothing is sent yet
 
   await join('Ann', { code, phone: true });
   // an empty status means the host has also handled Ann's connection, not just her login
   await expect(host.locator('#lobby-players li')).toHaveText(['Host (host) (you)', 'Ann']);
 
-  await expect(rounds).toBeFocused();
-  await expect(rounds).toHaveValue('7');
+  // the original field, read once: retrying would accept a rebuilt one after it has caught up
+  expect(await node.evaluate((n) => n === document.activeElement && n.value)).toBe('7');
 });
 
 test('guests see the settings but cannot change them', async () => {
