@@ -15,7 +15,7 @@ const JUNK = [undefined, null, 0, -1, 1.5, 1e12, '', 'x', '__proto__', 'construc
 const RAW = ['not json', '[]', '{}', '5', 'null', '"hello"', '{"type":5}', '{"type":"bogus"}'];
 
 // a crash in a handler reaches the client as an ordinary error message
-const CRASH = /Cannot read|Cannot set|is not a function|is not iterable|is not defined|Maximum call stack/;
+const CRASH = /Cannot (read|set|convert|use|destructure|create|access|assign|define|add|mix)|is not (a function|a constructor|iterable|defined)|Assignment to constant|Invalid (array|string) length|Invalid count value|Maximum call stack|circular structure/;
 
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 

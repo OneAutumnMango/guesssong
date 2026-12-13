@@ -25,7 +25,7 @@ The server exits with an error if the first two are missing.
 
 ## Playing on a TV
 
-Plug a laptop into the TV, open the game site on it, enter the room code and choose **Use as TV screen**. It connects straight away (anyone who knows the room code can do this). The laptop then shows the game and plays the music, and the host controls it from the phone. It needs no Spotify login: without one, Spotify plays 30-second previews; log in at open.spotify.com on the laptop for full tracks.
+Plug a laptop into the TV, open the game site on it, enter the room code and choose **Use as TV screen**, then click **Connect this screen** (anyone who knows the room code can do this). The laptop then shows the game and plays the music, and the host controls it from the phone. It needs no Spotify login: without one, Spotify plays 30-second previews; log in at open.spotify.com on the laptop for full tracks.
 
 ## Run locally
 
