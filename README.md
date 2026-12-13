@@ -36,7 +36,7 @@ export PUBLIC_URL=https://guesssong.example.com
 npm start
 ```
 
-`npm start` is plain `node src/server.js` and reads env vars only. Node 18 has no `--env-file`; on Node 20.6+ you can run `node --env-file=.env src/server.js` instead.
+`npm start` is plain `node src/server.js` and reads env vars only; to load a file, run `node --env-file=.env src/server.js`. Needs Node 26 (`nvm use`).
 
 ## Local testing
 

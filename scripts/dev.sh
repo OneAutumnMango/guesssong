@@ -2,6 +2,7 @@
 # Local dev mode: test players enabled, loopback URL only.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 26 ? 0 : 1)' || { echo "Node 26+ needed (found $(node -v)); run: nvm use" >&2; exit 1; }
 set -a
 if [ -f ./.env ]; then source <(tr -d '\r' < ./.env); fi # tr tolerates CRLF files
 set +a
