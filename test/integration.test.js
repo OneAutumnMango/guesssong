@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { mock } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import net from 'node:net';
@@ -1720,6 +1720,72 @@ test('a repeated hello with the same key is refused and changes nothing', async 
     assert.match((await hc.err()).message, /Already connected/);
     assert.equal(hc.ws.readyState, WebSocket.OPEN);
     assert.equal(t.server.rooms.get(code).game.players.get('H').connected, true);
+  } finally {
+    await t.close();
+  }
+});
+
+// the sweep and the login state TTL run on a mocked clock; time 0 would make emptySince falsy
+async function onMockedClock(run) {
+  mock.timers.enable({ apis: ['setInterval', 'Date'], now: 1_000_000 });
+  try {
+    const t = await boot(300, { opts: { pingMs: 86_400_000 } });
+    try {
+      await run(t);
+    } finally {
+      await t.close();
+    }
+  } finally {
+    mock.timers.reset();
+  }
+}
+
+test('an abandoned room is swept after 30 minutes', () => onMockedClock(async (t) => {
+  const { hc, jc, code } = await pair(t);
+  const room = t.server.rooms.get(code);
+  hc.ws.terminate();
+  jc.ws.terminate();
+  await waitFor(() => room.emptySince);
+  mock.timers.tick(29 * 60_000);
+  assert.equal(t.server.rooms.size, 1);
+  mock.timers.tick(2 * 60_000);
+  assert.equal(t.server.rooms.size, 0);
+}));
+
+test('a room with a connected player is never swept', () => onMockedClock(async (t) => {
+  const { jc } = await pair(t);
+  jc.ws.terminate(); // the host stays
+  mock.timers.tick(31 * 60_000);
+  assert.equal(t.server.rooms.size, 1);
+}));
+
+test('an expired login state is refused', () => onMockedClock(async (t) => {
+  const state = await t.loginState('new');
+  mock.timers.tick(11 * 60_000);
+  assert.equal((await t.callback('H', state)).status, 400);
+  assert.equal(t.server.rooms.size, 0);
+}));
+
+test('a failed Spotify login shows a 502 page', async () => {
+  const sp = { ...spotify, exchangeCode: async () => { throw new Error('boom'); } };
+  const t = await boot(300, { spotify: sp });
+  try {
+    const { res } = await t.login('new', 'H');
+    assert.equal(res.status, 502);
+    assert.match(await res.text(), /Spotify login failed/);
+  } finally {
+    await t.close();
+  }
+});
+
+test('non-object and typeless messages are refused', async () => {
+  const t = await boot();
+  try {
+    const c = await t.connect();
+    for (const raw of ['[]', '{}', '5', 'null']) {
+      c.send(raw);
+      assert.equal((await c.err()).message, 'Bad message', raw);
+    }
   } finally {
     await t.close();
   }
