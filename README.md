@@ -110,6 +110,13 @@ To also block merging on failing tests, enable branch protection on `main` and r
 npm test
 ```
 
+Browser tests (`playwright install` is needed once, and again after a Playwright upgrade):
+
+```sh
+npx playwright install chromium
+npm run test:e2e
+```
+
 ## Known limits
 
 - State is in memory only. A server restart ends all games.
