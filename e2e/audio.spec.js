@@ -112,6 +112,8 @@ test('pausing stops the countdown and resuming continues it', async () => {
   }
 });
 
+// Assumes resume() starts an embed that never played, as the fake's does. This does not show that music
+// restarts with real Spotify: that needs a manual check.
 test('a host who reloads while paused can resume', async () => {
   const pages = await room();
   const [host, ann] = pages;
