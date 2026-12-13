@@ -324,6 +324,7 @@ export function createServer({ clientId, publicUrl: rawPublicUrl, spotify = real
       }
       if (m.type === 'hello') {
         if (typeof m.key !== 'string') throw new Error('Bad key');
+        if (ws.ctx) throw new Error('Already connected');
         for (const [code, room] of rooms) {
           const p = room.players.get(m.key);
           if (!p) continue;
@@ -518,6 +519,7 @@ export function createServer({ clientId, publicUrl: rawPublicUrl, spotify = real
       room.players.set(key, { id: profile.id, token, socket: null });
       room.game.setConnected(profile.id, false);
       recheck(room); // the old socket's close handler returns early (its key is gone)
+      if (!room.emptySince && ![...room.players.values()].some((e) => e.socket)) room.emptySince = Date.now();
       broadcast(roomCode, room);
     } else {
       if (room.starting) return page(res, 409, 'The host is starting the game; try again in a moment.');

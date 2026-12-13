@@ -1656,3 +1656,71 @@ test('access taken away: that player alone is sent to log in again', async () =>
     await t.close();
   }
 });
+
+test('logging in again and never connecting leaves the room marked empty', async () => {
+  const t = await boot();
+  try {
+    const h = await t.login('new', 'H');
+    const hc = await t.connect(h.key);
+    const code = (await hc.until((m) => m.type === 'state')).view.code;
+    const room = t.server.rooms.get(code);
+    assert.equal(room.emptySince, null);
+    const closed = new Promise((r) => hc.ws.on('close', r));
+    await t.login(code, 'H'); // the new key is never used
+    await closed;
+    assert.ok(room.emptySince);
+  } finally {
+    await t.close();
+  }
+});
+
+test('logging in again while others are connected does not mark the room empty', async () => {
+  const t = await boot();
+  try {
+    const { jc, code } = await pair(t);
+    const room = t.server.rooms.get(code);
+    const closed = new Promise((r) => jc.ws.on('close', r));
+    await t.login(code, 'J');
+    await closed;
+    assert.equal(room.emptySince, null);
+  } finally {
+    await t.close();
+  }
+});
+
+test('a second hello on one socket is refused', async () => {
+  const t = await boot();
+  try {
+    const a = await t.login('new', 'A');
+    const ac = await t.connect(a.key);
+    const code = (await ac.until((m) => m.type === 'state')).view.code;
+    const b = await t.login(code, 'B');
+    const bc = await t.connect(b.key);
+    await bc.phase('lobby');
+    ac.send({ type: 'hello', key: b.key });
+    assert.match((await ac.err()).message, /Already connected/);
+    assert.equal(bc.ws.readyState, WebSocket.OPEN);
+    ac.ws.close();
+    await bc.until((m) => m.type === 'state' && !m.view.players.find((p) => p.id === 'A').connected);
+    const { game } = t.server.rooms.get(code);
+    assert.equal(game.players.get('A').connected, false);
+    assert.equal(game.players.get('B').connected, true);
+  } finally {
+    await t.close();
+  }
+});
+
+test('a repeated hello with the same key is refused and changes nothing', async () => {
+  const t = await boot();
+  try {
+    const h = await t.login('new', 'H');
+    const hc = await t.connect(h.key);
+    const code = (await hc.until((m) => m.type === 'state')).view.code;
+    hc.send({ type: 'hello', key: h.key });
+    assert.match((await hc.err()).message, /Already connected/);
+    assert.equal(hc.ws.readyState, WebSocket.OPEN);
+    assert.equal(t.server.rooms.get(code).game.players.get('H').connected, true);
+  } finally {
+    await t.close();
+  }
+});
