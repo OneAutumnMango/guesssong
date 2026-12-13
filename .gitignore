@@ -9,3 +9,5 @@ docs/
 project-map.md
 state.md
 known-issues.md
+test-results/
+playwright-report/

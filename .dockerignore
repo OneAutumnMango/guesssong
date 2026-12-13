@@ -11,3 +11,7 @@ context-snapshot.json
 Dockerfile
 .dockerignore
 *.md
+e2e
+playwright.config.js
+test-results
+playwright-report
