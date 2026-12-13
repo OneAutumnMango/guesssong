@@ -105,7 +105,8 @@
           const guessErr = lastSent === 'guess';
           if (guessErr) guessPending = false;
           showError(String(m.message));
-          startErr = lastSent === 'start' && !!view && view.phase === 'lobby';
+          // "Still waiting for" is stale once they are back, so that one is not kept
+          startErr = lastSent === 'start' && !!view && view.phase === 'lobby' && !String(m.message).startsWith('Still waiting for:');
           if (revealClicked && view && view.phase === 'playing') { revealClicked = false; const rb = $('reveal-btn'); if (rb) rb.disabled = false; }
           if (view && view.phase === 'playing') { // keep guess rejections visible ~3s despite later state broadcasts
             clearGuessErr(); const msg = String(m.message);

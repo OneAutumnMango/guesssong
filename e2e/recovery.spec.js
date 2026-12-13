@@ -177,3 +177,36 @@ test('the same account on a second device ends the first session', async () => {
   await expect(second.locator('#lobby-players li', { hasText: '(you)' })).toContainText('Ann');
   await expect(host.locator('#lobby-players li')).toHaveText([/Host/, /^Ann$/]);
 });
+
+test('"Still waiting for" clears once the player is back', async ({ app }) => {
+  const { pages } = await lobby(['Ann'], { perPerson: 1, buffer: 0, rounds: 1 });
+  const [host, ann] = pages;
+  let hold = false, releaseStart = null; // sends the host's held-back Start
+  await host.routeWebSocket(/\/ws$/, (ws) => {
+    const server = ws.connectToServer();
+    ws.onMessage((message) => {
+      if (!hold || JSON.parse(message).type !== 'start') return server.send(message);
+      releaseStart = () => server.send(message);
+    });
+  });
+  await host.reload(); // only new sockets are routed
+  // only a lobby that a game returned to waits for players
+  await startGame(pages);
+  host.once('dialog', (dialog) => dialog.accept());
+  await host.getByRole('button', { name: 'Stop game' }).click();
+  await expect(host.locator('#start-btn')).toBeEnabled();
+  hold = true; // Ann leaves while this Start is on its way
+
+  await host.locator('#start-btn').click();
+  await expect.poll(() => !!releaseStart).toBe(true);
+  const context = ann.context();
+  await ann.close();
+  await expect(host.locator('#start-btn')).toBeDisabled();
+  releaseStart();
+  await expect(host.locator('#error')).toHaveText('Still waiting for: Ann');
+
+  const again = await context.newPage();
+  await again.goto(`${app.url}/play.html`);
+  await expect(host.locator('#start-btn')).toBeEnabled();
+  await expect(host.locator('#error')).toBeHidden();
+});
