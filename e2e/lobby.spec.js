@@ -68,6 +68,7 @@ test('the home page offers to rejoin and can forget', async ({ app }) => {
 
   await ann.goto(app.url + '/');
   await expect(rejoin).toBeVisible();
+  await expect(rejoin).toHaveAttribute('href', '/play.html');
 
   await forget.click();
   await expect(ann.locator('#resume')).toBeHidden();
@@ -75,6 +76,19 @@ test('the home page offers to rejoin and can forget', async ({ app }) => {
   await ann.reload();
   await expect(ann.locator('#join')).toBeVisible();
   await expect(ann.locator('#resume')).toBeHidden();
+});
+
+test('the home page opens the TV screen for a code', async ({ app }) => {
+  const host = await join('Host');
+  const code = await roomCode(host);
+  const tv = await visitor(app, 'TV');
+
+  await tv.locator('#code').fill(code.toLowerCase());
+  await tv.locator('#tv').click();
+
+  await expect(tv).toHaveURL(`${app.url}/play.html#screen=${code}`);
+  await expect(tv.getByText(`Use this browser as the TV screen for room ${code}.`)).toBeVisible();
+  await expect(tv.locator('[data-focus="connect-screen"]')).toBeVisible();
 });
 
 test('an unknown room code is refused', async ({ app }) => {

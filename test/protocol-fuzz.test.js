@@ -5,13 +5,17 @@ import { createServer } from '../src/server.js';
 import { SpotifyError } from '../src/spotify.js';
 
 // Random protocol traffic against a real server. A failure names its seed; rerun it with
-// FUZZ_SEED=<seed> (the actions repeat exactly, the timing of round and bot timers only roughly).
+// FUZZ_SEED=<seed>. The replay is close but not exact: some random draws depend on which sockets are
+// open and what the server has sent so far, and both depend on timing, as do the round and bot timers.
 const SEEDS = process.env.FUZZ_SEED ? [Number(process.env.FUZZ_SEED)] : Array.from({ length: 20 }, (_, i) => i + 1);
 const STEPS = 200;
 const TYPES = ['screen', 'hello', 'settings', 'start', 'play', 'next', 'addBot', 'removeBot', 'pause', 'resume', 'reveal', 'toLobby', 'screenRemove', 'audio', 'remove', 'restore', 'ready', 'guess'];
 const FORWARD = ['start', 'ready', 'play', 'guess', 'reveal', 'next']; // picked more often, or games rarely get far
 const JUNK = [undefined, null, 0, -1, 1.5, 1e12, '', 'x', '__proto__', 'constructor', true, [], ['H'], {}, { perPerson: 'x' }, { toString: 1 }, 'z'.repeat(300)];
 const RAW = ['not json', '[]', '{}', '5', 'null', '"hello"', '{"type":5}', '{"type":"bogus"}'];
+
+// a crash in a handler reaches the client as an ordinary error message
+const CRASH = /Cannot read|Cannot set|is not a function|is not iterable|is not defined|Maximum call stack/;
 
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -38,13 +42,14 @@ async function fuzz(seed, errors) {
   const base = `http://127.0.0.1:${port}`;
   const sockets = [];
   const clients = [];
+  const crashes = [];
   let code = 'new';
 
   const open = async () => {
     const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
     const c = { ws, view: null };
     ws.on('error', () => {});
-    ws.on('message', (d) => { const m = JSON.parse(d); if (m.type === 'state') c.view = m.view; });
+    ws.on('message', (d) => { const m = JSON.parse(d); if (m.type === 'state') c.view = m.view; else if (m.type === 'error' && CRASH.test(m.message)) crashes.push(m.message); });
     sockets.push(ws);
     await new Promise((res, rej) => { ws.once('open', res); ws.once('error', rej); });
     return c;
@@ -129,6 +134,7 @@ async function fuzz(seed, errors) {
         }
         if (!entries.some((e) => e.socket)) assert.ok(room.emptySince, `${where}: nobody is connected but emptySince is not set`);
       }
+      assert.deepEqual(crashes, [], `${where}: a handler crashed`);
       assert.equal(errors.mock.callCount(), 0, `${where}: console.error ${errors.mock.calls.map((c) => c.arguments.join(' ')).join('; ')}`);
     };
     for (const until = performance.now() + 2000; ;) { // closes take a moment to reach the server

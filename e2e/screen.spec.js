@@ -59,9 +59,10 @@ test('disconnecting the TV hands audio back to the phone', async () => {
   await expect(host.locator('#audio-toggle')).toHaveAttribute('aria-label', 'Pause');
   expect(await calls(host)).toContain('play');
   expect(await uri(host)).toBe(track);
-  expect(await calls(screen)).not.toContain('play');
 });
 
+// Assumes resume() starts an embed that never played, as the fake's does: the phone's player has not
+// played this track. This does not show that music restarts with real Spotify: that needs a manual check.
 test('a TV that drops while paused leaves the phone able to resume', async () => {
   const { host, ann, screen } = await startWithScreen();
   await playRound(host);

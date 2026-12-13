@@ -133,7 +133,7 @@ test('a host who reloads while paused can resume', async () => {
 });
 
 test.describe('a short timer', () => {
-  test.use({ appOptions: { durationMs: 1500 } });
+  test.use({ appOptions: { durationMs: 5000 } });
 
   test('a timed round runs out', async () => {
     const pages = await room(undefined, { host: { clock: true }, guest: { clock: true } });
@@ -143,11 +143,11 @@ test.describe('a short timer', () => {
     await expect(guessButtons(guesser)).toBeEnabled();
 
     // the client's clock runs out first; the server still waits out its real time and grace period
-    await guesser.clock.runFor(1600);
+    await guesser.clock.runFor(5100);
     await expect(guesser.locator('#countdown')).toHaveText('Time is up');
     await expect(guessButtons(guesser)).toBeDisabled();
 
-    for (const page of pages) await expect(page.locator('#reveal-card')).toBeVisible();
+    for (const page of pages) await expect(page.locator('#reveal-card')).toBeVisible({ timeout: 10000 });
     await expect(guesser.locator('#reveal-card')).toContainText('No guess, +0');
   });
 });
@@ -201,11 +201,13 @@ test('a rejected guess unlocks the buttons', async () => {
   const guest = guessers.find((page) => page !== host);
 
   await guessButtons(guest).first().click();
+  await expect(guessButtons(guest)).toHaveCount(2);
   for (const b of await guessButtons(guest).all()) await expect(b).toBeDisabled();
   await expect.poll(() => reject.has(guest)).toBe(true);
   reject.get(guest)();
 
   await expect(guest.locator('#error')).toHaveText('Guess refused');
+  await expect(guessButtons(guest)).toHaveCount(2);
   for (const b of await guessButtons(guest).all()) await expect(b).toBeEnabled();
   // a later state from the server does not lock them again
   await host.locator('#audio-toggle').click();
