@@ -170,8 +170,9 @@ test('the same account on a second device ends the first session', async () => {
   const second = await join('Ann', { code });
 
   await expect(first.getByText('This session ended')).toBeVisible();
+  // read once: a retrying assertion would wait out the banner of an attempt to take the seat back
+  expect(await first.locator('#banner').isHidden()).toBe(true);
   await expect(second.locator('#lobby-players .big')).toHaveText(code);
   await expect(second.locator('#lobby-players li', { hasText: '(you)' })).toContainText('Ann');
   await expect(host.locator('#lobby-players li')).toHaveText([/Host/, /^Ann$/]);
-  await expect(first.locator('#banner')).toBeHidden(); // it does not try to take the seat back
 });
