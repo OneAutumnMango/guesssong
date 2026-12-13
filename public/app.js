@@ -66,9 +66,10 @@
   let prevViewPaused = null;
   let guessErrTimer = null, localDeadline = null, timeUp = false, guessBtns = [], guessPending = false;
   let pausedIntent = false, revealClicked = false, lastSent = '', lastLocalPauseAt = -1e9;
+  let startErr = false; // the shown error answers Start: state updates in the lobby must not clear it
   function clearGuessErr() { clearTimeout(guessErrTimer); guessErrTimer = null; }
   function send(msg) { lastSent = msg.type; clearGuessErr(); showError(''); if (ws && ws.readyState === 1) ws.send(JSON.stringify(msg)); }
-  function showError(msg) { const e = $('error'); e.textContent = msg || ''; e.hidden = !msg; }
+  function showError(msg) { startErr = false; const e = $('error'); e.textContent = msg || ''; e.hidden = !msg; }
   const hello = () => send(screenCode ? { type: 'screen', code: screenCode } : { type: 'hello', key });
   function ended(msg) {
     if (controller && controller.pause) controller.pause();
@@ -104,6 +105,7 @@
           const guessErr = lastSent === 'guess';
           if (guessErr) guessPending = false;
           showError(String(m.message));
+          startErr = lastSent === 'start' && !!view && view.phase === 'lobby';
           if (revealClicked && view && view.phase === 'playing') { revealClicked = false; const rb = $('reveal-btn'); if (rb) rb.disabled = false; }
           if (view && view.phase === 'playing') { // keep guess rejections visible ~3s despite later state broadcasts
             clearGuessErr(); const msg = String(m.message);
@@ -112,7 +114,8 @@
           }
         }
       } else if (m.type === 'state') {
-        awaitingHello = false; if (!guessErrTimer) showError(''); view = m.view;
+        awaitingHello = false; view = m.view;
+        if (!guessErrTimer && !(startErr && view.phase === 'lobby')) showError('');
         if (view.myGuess || view.phase !== 'playing') guessPending = false;
         if (!screenCode && typeof view.code === 'string' && view.code && view.code !== savedCode) { savedCode = view.code; saveSeat(key, view.code); }
         const r = view.round || {};

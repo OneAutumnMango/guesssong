@@ -119,15 +119,16 @@ test('a player whose Spotify access is lost is sent to log in again', async ({ a
   await expect(ann.locator('#lobby-players .big')).toHaveText(code);
   const relogin = ann.waitForRequest((r) => new URL(r.url()).pathname === '/callback');
   await host.locator('#start-btn').click();
-  // the host's "Could not load songs for Ann" is not asserted: a known bug clears it at once
   await relogin;
 
   await expect(ann.locator('#lobby-players .big')).toHaveText(code);
   await expect(ann.locator('#lobby-players li', { hasText: '(you)' })).toContainText('Ann');
   await expect(host.locator('#lobby-players li')).toHaveText([/Host/, /^Ann$/]); // no "offline" or "logging in…"
+  await expect(host.locator('#error')).toHaveText('Could not load songs for Ann'); // outlives those updates
 
   await host.locator('#start-btn').click();
   for (const page of pages) await expect(page.locator('#review-ready')).toBeVisible();
+  await expect(host.locator('#error')).toBeHidden();
 });
 
 test('stopping a game returns everyone to the lobby', async () => {
