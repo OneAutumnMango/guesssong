@@ -1,5 +1,5 @@
 // Fixtures and helpers for the browser tests. Every player is its own browser context; all requests to
-// Spotify are answered here, and a request to anywhere else fails the test.
+// Spotify are answered here. A request to anywhere else, or an uncaught page error, fails the test.
 import { readFileSync } from 'node:fs';
 import { test as base, expect, devices } from '@playwright/test';
 import { startApp } from './harness.js';
@@ -7,7 +7,9 @@ import { startApp } from './harness.js';
 export { expect };
 
 const fakeEmbed = readFileSync(new URL('./fake-embed.js', import.meta.url), 'utf8');
-let current = null; // the running test's { app, browser, contexts, escaped }; a worker runs one test at a time
+let current = null; // the running test's { app, browser, contexts, escaped, errors }; a worker runs one test at a time
+const EMBED_API = 'https://open.spotify.com/embed/iframe-api/v1';
+const EMBED_TRACK = 'https://open.spotify.com/embed/track/';
 
 export const test = base.extend({
   // options for startApp; override with test.use({ appOptions: { ... } })
@@ -15,7 +17,7 @@ export const test = base.extend({
   // automatic, so join() and openScreen() work in every test
   app: [async ({ appOptions, browser }, use) => {
     const app = await startApp(appOptions);
-    const state = current = { app, browser, contexts: [], escaped: [] };
+    const state = current = { app, browser, contexts: [], escaped: new Set(), errors: [] };
     try {
       await use(app);
     } finally {
@@ -23,26 +25,33 @@ export const test = base.extend({
       await app.close();
       current = null;
     }
-    expect(state.escaped, 'requests that left the app').toEqual([]);
+    expect.soft([...state.escaped], 'requests that left the app').toEqual([]);
+    expect.soft(state.errors, 'uncaught page errors').toEqual([]);
   }, { auto: true }],
 });
 
 async function newPage({ name, phone = false, embed = 'ok', clock = false }) {
-  const { app, browser, contexts, escaped } = current;
+  const { app, browser, contexts, escaped, errors } = current;
   const context = await browser.newContext(phone ? devices['Pixel 7'] : {});
   contexts.push(context);
   const ours = (url) => url.startsWith(app.url + '/');
+  context.on('weberror', (e) => errors.push(e.error().message));
+  // routes do not see redirect hops; this event does
+  context.on('request', (request) => {
+    const url = request.url();
+    if (!ours(url) && url !== EMBED_API && !url.startsWith(EMBED_TRACK)) escaped.add(url);
+  });
   // later routes win
   await context.route('**/*', (route) => {
     const url = route.request().url();
     if (ours(url)) return route.continue();
-    escaped.push(url);
+    escaped.add(url);
     return route.abort();
   });
-  await context.route('https://open.spotify.com/embed/iframe-api/v1', (route) => (embed === 'fail'
+  await context.route(EMBED_API, (route) => (embed === 'fail'
     ? route.abort()
     : route.fulfill({ contentType: 'text/javascript', body: `window.__embedMode = ${JSON.stringify(embed)};\n${fakeEmbed}` })));
-  await context.route('https://open.spotify.com/embed/track/**', (route) => route.fulfill({ contentType: 'text/html', body: '<!doctype html>' }));
+  await context.route(EMBED_TRACK + '**', (route) => route.fulfill({ contentType: 'text/html', body: '<!doctype html>' }));
   // Spotify's consent page: log in as `name` and go straight back to the callback
   await context.route(/\/login\?room=/, async (route) => {
     const url = route.request().url();
@@ -108,8 +117,11 @@ export async function configure(hostPage, { perPerson, buffer, rounds, timer } =
 // The host presses Start, every page presses Ready, and all pages reach round 1.
 export async function startGame(pages) {
   let host;
-  for (const page of pages) if (await page.locator('#start-btn').count()) host = page;
-  if (!host) throw new Error('startGame: none of the pages is a host in the lobby');
+  // a page may still be on its way to the lobby, for example right after "New game"
+  await expect.poll(async () => {
+    for (const page of pages) if (await page.locator('#start-btn').isVisible()) host = page;
+    return !!host;
+  }, { message: 'startGame: none of the pages is a host in the lobby' }).toBe(true);
   await host.locator('#start-btn').click();
   for (const page of pages) {
     const ready = page.locator('#review-ready');

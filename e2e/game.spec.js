@@ -19,11 +19,19 @@ test('a full game from room creation to a new game', async () => {
   // removing a song and undoing it leaves its player in place
   const song = ann.locator('#review-list li').first();
   const frame = await song.locator('iframe').elementHandle();
+  // a player that is taken out and put back reloads, even though it ends up in the document again
+  await frame.evaluate((player) => {
+    window.__playerDetached = false;
+    new MutationObserver((records) => {
+      for (const r of records) for (const node of r.removedNodes) if (node.contains(player)) window.__playerDetached = true;
+    }).observe(document, { childList: true, subtree: true });
+  });
   await song.getByRole('button', { name: 'Remove' }).click();
   await expect(song).toHaveClass(/\bremoved\b/);
   await song.getByRole('button', { name: 'Undo' }).click();
   await expect(song).not.toHaveClass(/\bremoved\b/);
   expect(await song.locator('iframe').evaluate((now, before) => now === before && before.isConnected, frame)).toBe(true);
+  expect(await ann.evaluate(() => window.__playerDetached), 'the player was detached').toBe(false);
 
   for (const page of pages) await page.locator('#review-ready').click();
 
