@@ -104,6 +104,15 @@ li.removed > :not(button) { opacity: .35; }
 #scoreboard li::before { content: counter(rank); flex: none; width: 1.4em; color: var(--muted); font-variant-numeric: tabular-nums; }
 #scoreboard li > span:last-child { font-weight: 700; font-variant-numeric: tabular-nums; }
 
+#scoreboard .guess { display: block; font-size: .85rem; color: var(--muted); }
+#scoreboard .guess.right { color: var(--accent); }
+#scoreboard .guess.wrong { color: var(--danger); }
+
+/* game over: every song, grouped by whose it was */
+#played { margin-top: 32px; }
+#played h3 { font-size: 1rem; margin: 16px 0 8px; }
+#played iframe { display: block; width: 100%; border: 0; margin-bottom: 8px; }
+
 /* host music control: one line, icon + slider + time */
 .music-row { display: flex; flex-wrap: nowrap; align-items: center; gap: 12px; }
 .music-row .icon-btn { flex: none; min-width: 0; width: 52px; height: 52px; min-height: 52px; margin: 0; padding: 0; display: flex; align-items: center; justify-content: center; border-radius: 50%; }

@@ -1,6 +1,6 @@
 import { test, expect, join, roomCode, configure, playRound, ownerAndGuessers } from './fixtures.js';
 
-test('a full game from room creation to a new game', async () => {
+test('a full game from room creation to a new game', async ({ app }) => {
   const host = await join('Host');
   const code = await roomCode(host);
   const ann = await join('Ann', { code, phone: true });
@@ -35,8 +35,13 @@ test('a full game from room creation to a new game', async () => {
 
   for (const page of pages) await page.locator('#review-ready').click();
 
+  const songs = []; // [owner name, track id] of each round
   for (const round of [1, 2]) {
-    for (const page of pages) await expect(page.getByText(`Round ${round} of 2`)).toBeVisible();
+    for (const page of pages) {
+      await expect(page.getByText(`Round ${round} of 2`)).toBeVisible();
+      // the scores stay up while everyone waits for the host to start the song
+      await expect(page.locator('#scoreboard li')).toHaveCount(3);
+    }
     await playRound(host);
     const { owner, guessers } = await ownerAndGuessers(pages);
     expect(guessers).toHaveLength(2);
@@ -50,12 +55,44 @@ test('a full game from room creation to a new game', async () => {
     for (const page of pages) await expect(page.locator('#reveal-card')).toContainText(`It was ${names.get(owner)}’s song`);
     await expect(right.locator('#reveal-card')).toContainText('You got it!');
     await expect(wrong.locator('#reveal-card')).toContainText('Wrong guess, +0');
-    const score = right.locator('#scoreboard li', { hasText: names.get(right) }).locator('span').last();
-    await expect(score).toHaveText(/^[1-9]\d*/);
+    // a row starts with its player's name; other names can follow in what they guessed
+    const rowOn = (page, who) => page.locator('#scoreboard li').filter({ has: page.locator('.grow', { hasText: new RegExp('^' + names.get(who)) }) });
+    await expect(rowOn(right, right).locator('> span').last()).toHaveText(/^[1-9]\d*/);
+    const row = (who) => rowOn(host, who);
+    await expect(row(right).locator('.guess')).toHaveText(`guessed ${names.get(owner)} ✓`);
+    await expect(row(wrong).locator('.guess')).toHaveText(`guessed ${names.get(right)} ✗`);
+    await expect(row(wrong).locator('> span').last()).toHaveText(/\(\+0\)$/);
+    await expect(row(owner).locator('.guess')).toHaveText('their song');
+    songs.push([names.get(owner), await host.evaluate(() => window.__embed.uri.split(':').pop())]);
     await host.getByRole('button', { name: 'Next' }).click();
   }
 
   for (const page of pages) await expect(page.getByRole('heading', { name: 'Game over' })).toBeVisible();
+  // every song played has a player, under the name of the person it came from
+  for (const page of pages) {
+    await expect(page.locator('#played iframe')).toHaveCount(2);
+    for (const [name, id] of songs) {
+      const group = page.locator('#played .played-group').filter({ has: page.getByRole('heading', { name, exact: true }) });
+      await expect(group.locator(`iframe[src*="/embed/track/${id}"]`)).toHaveCount(1);
+    }
+  }
+  // someone leaving must not rebuild the list: that would reload every player
+  const player = await ann.locator('#played iframe').first().elementHandle();
+  await player.evaluate((player) => {
+    window.__playerDetached = false;
+    new MutationObserver((records) => {
+      for (const r of records) for (const node of r.removedNodes) if (node.contains(player)) window.__playerDetached = true;
+    }).observe(document, { childList: true, subtree: true });
+  });
+  await ann.evaluate(() => {
+    window.__redrawn = false;
+    new MutationObserver(() => { window.__redrawn = true; }).observe(document.getElementById('scoreboard'), { childList: true });
+  });
+  app.drop('Bob');
+  await ann.waitForFunction(() => window.__redrawn);
+  expect(await ann.evaluate(() => window.__playerDetached), 'a player was detached').toBe(false);
+  // New game removes anyone still away, so wait for the server to have Bob back
+  await expect.poll(() => [...app.server.rooms.get(code).players.values()].every((p) => p.socket)).toBe(true);
   await host.getByRole('button', { name: 'New game' }).click();
   for (const page of pages) {
     await expect(page.locator('#lobby-players .big')).toHaveText(code);

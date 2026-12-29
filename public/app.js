@@ -322,11 +322,26 @@
 
   function scoreboard() {
     const sorted = [...view.players].sort((a, b) => b.score - a.score);
-    const d = (view.reveal && view.reveal.deltas) || {};
+    const r = view.phase === 'reveal' ? view.reveal : null;
     return el('section', { id: 'scoreboard', class: 'side' }, el('h2', { text: 'Scoreboard' }),
-      el('ul', {}, ...sorted.map((p) => el('li', {},
-        nameSpan(p, p.id === view.you ? ' (you)' : ''),
-        el('span', { text: String(p.score) + (view.phase === 'reveal' && d[p.id] ? ' (+' + d[p.id] + ')' : '') })))));
+      el('ul', {}, ...sorted.map((p) => {
+        const name = nameSpan(p, p.id === view.you ? ' (you)' : '');
+        const guess = r && guessEl(p.id, r);
+        if (guess) name.append(guess);
+        const gained = r && (p.id in r.guesses || r.deltas[p.id]) ? ' (+' + (r.deltas[p.id] || 0) + ')' : '';
+        return el('li', {}, name, el('span', { text: p.score + gained }));
+      })));
+  }
+
+  // who this player picked in the round being revealed; null for a host who does not play
+  function guessEl(id, r) {
+    const line = (text, cls) => el('span', { class: 'guess ' + cls, text });
+    if (id === r.ownerId) return line('their song', '');
+    if (!view.settings.hostPlays && id === view.hostId) return null;
+    const pick = r.guesses[id];
+    if (!pick) return line('no guess', '');
+    const right = pick === r.ownerId;
+    return line('guessed ' + nameOf(pick) + (right ? ' ✓' : ' ✗'), right ? 'right' : 'wrong');
   }
 
   function syncQr() {
@@ -544,9 +559,10 @@
   }
 
   function between() {
-    if (view.screen) return [roundHeader(), playCard()];
-    if (isHost()) return [roundHeader(), view.hasScreen ? remotePlayCard() : playCard()];
-    return [roundHeader(), el('p', { class: 'big', text: 'Get ready' })];
+    const main = view.screen ? playCard()
+      : isHost() ? (view.hasScreen ? remotePlayCard() : playCard())
+      : el('p', { class: 'big', text: 'Get ready' });
+    return [roundHeader(), main, scoreboard()];
   }
 
   let playRound = -1;
@@ -660,7 +676,20 @@
     sb.classList.remove('side'); // nothing else on screen: keep the final scores in the main column
     return [el('h2', { text: 'Game over' }), sb,
       isHost() ? btn('New game', () => send({ type: 'toLobby' }), '', 'new-game') : el('p', { class: 'muted', text: 'Waiting for the host to start a new game…' }),
-      el('a', { class: 'btn secondary', href: '/', text: 'Home page' })];
+      el('a', { class: 'btn secondary', href: '/', text: 'Home page' }),
+      playedSongs()];
+  }
+
+  // every song of the game, one group per person, in the order people joined
+  function playedSongs() {
+    const played = view.played || [];
+    return el('section', { id: 'played' }, el('h2', { text: 'Songs played' }), ...view.players.map((p) => {
+      const songs = played.filter((s) => s.ownerId === p.id);
+      if (!songs.length) return null;
+      return el('div', { class: 'played-group' }, el('h3', { text: tag(p) }),
+        ...songs.map(({ track }) => spotifyFrame(track.id, track.title + ' by ' + track.artist)
+          || el('p', { text: track.title + ' · ' + track.artist })));
+    }));
   }
 
   const stopButton = () => btn('Stop game', () => {
@@ -721,6 +750,8 @@
       syncPlaying(); refreshScoreboard(); updCountdown();
     } else if (view.phase === 'reveal' && lastPhase === 'reveal' && $('reveal-card') && $('reveal-card').dataset.round === String(view.round.index)) {
       refreshScoreboard();
+    } else if (view.phase === 'finished' && $('played')) {
+      refreshScoreboard(); // a rebuild would reload every song player
     } else if (view.phase === 'lobby' && lastPhase === 'lobby' && lastHost === isHost() && $('lobby-players')) { // a new host needs the host UI built
       // keep the settings form (typing, focus) intact; only refresh the player list and idle fields
       $('lobby-players').replaceChildren(...lobbyPlayers());

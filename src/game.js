@@ -294,8 +294,10 @@ export class Game {
     }
     if (this.phase === 'reveal') {
       const { ownerId, track } = this.queue[this.round];
-      v.reveal = { ownerId, track, deltas: { ...this.deltas } };
+      const guesses = Object.fromEntries([...this.guesses].map(([id, gs]) => [id, gs.id]));
+      v.reveal = { ownerId, track, deltas: { ...this.deltas }, guesses };
     }
+    if (this.phase === 'finished') v.played = this.queue.map(({ ownerId, track }) => ({ ownerId, track }));
     return v;
   }
 }

@@ -704,3 +704,35 @@ test('mix is an accepted song source', () => {
   g.configure({ source: 'mix' });
   assert.equal(g.view('a').settings.source, 'mix');
 });
+
+test('reveal tells everyone who each player guessed', () => {
+  const g = mk();
+  g.addPlayer('c', 'Cy');
+  g.start({ a: pool('a'), b: pool('b'), c: pool('c') });
+  for (const id of g.participants()) g.setReady(id);
+  g.beginRound();
+  const { ownerId } = g.queue[0];
+  const [first, second] = ['a', 'b', 'c'].filter((id) => id !== ownerId);
+  g.guess(first, ownerId);
+  g.guess(second, first);
+  assert.equal(g.view(first).reveal, undefined);
+  g.endRound();
+  for (const viewer of ['a', 'b', 'c', null]) {
+    assert.deepEqual(g.view(viewer).reveal.guesses, { [first]: ownerId, [second]: first });
+  }
+});
+
+test('finished view lists every song played, and only those', () => {
+  const g = mk();
+  g.configure({ rounds: 3 });
+  toBetween(g);
+  const queued = g.queue.map(({ ownerId, track }) => ({ ownerId, track }));
+  assert.equal(queued.length, 3);
+  while (g.phase !== 'finished') {
+    assert.equal(g.view('a').played, undefined);
+    g.beginRound(); g.endRound(); g.next();
+  }
+  assert.deepEqual(g.view('b').played, queued);
+  g.reset();
+  assert.equal(g.view('b').played, undefined);
+});
